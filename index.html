@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NetworkForge</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <button id="hamburger" class="icon-btn" aria-label="Open navigation menu" aria-expanded="false" aria-controls="drawer">☰</button>
+  <button id="backBtn" class="btn ghost small" aria-label="Go back to the previous view" disabled>← Back</button>
+  <img src="icon-192.png" alt="" class="logo">
+  <div class="titles"><h1>NetworkForge</h1><p id="subtitle">Ubuntu network monitor by A.R.J</p></div>
+  <div class="top-actions">
+    <label class="sr" for="interval">Refresh interval</label>
+    <select id="interval" aria-label="Refresh interval">
+      <option value="1000">1s</option><option value="2000" selected>2s</option>
+      <option value="3000">3s</option><option value="5000">5s</option><option value="10000">10s</option>
+    </select>
+    <button id="pauseBtn" class="btn ghost" aria-pressed="false">Pause</button>
+    <span id="liveDot" class="live" role="status" aria-label="Live sampling"></span>
+  </div>
+</header>
+
+<nav id="drawer" class="drawer" aria-label="Main navigation" hidden>
+  <div class="drawer-head"><span>NetworkForge</span>
+    <button id="drawerClose" class="icon-btn" aria-label="Close navigation menu">✕</button></div>
+  <button class="nav-item" data-view="overview">Overview</button>
+  <button class="nav-item" data-view="interfaces">Interfaces</button>
+  <button class="nav-item" data-view="ports">Ports &amp; Connections</button>
+  <button class="nav-item" data-view="wifi">Wi-Fi</button>
+  <button class="nav-item" data-view="tools">Tools</button>
+  <button class="nav-item" data-view="guide">Guide</button>
+  <button class="nav-item" data-view="settings">Settings</button>
+  <button class="nav-item" data-view="pro">Pro &amp; Sponsor</button>
+  <p class="drawer-foot">FORGE · A.R.J<br><span id="sourceNote"></span></p>
+</nav>
+<div id="scrim" class="scrim" hidden></div>
+
+<main id="main" tabindex="-1">
+  <section id="view-overview" class="view">
+    <div class="cards" id="statCards"></div>
+    <div class="panel">
+      <div class="panel-head"><h2>Traffic history</h2>
+        <div class="row-gap">
+          <button class="btn ghost small" id="exportText">Export report (text)</button>
+          <button class="btn ghost small" id="exportJson">Export report (JSON)</button>
+          <button class="btn ghost small" id="clearHistory">Clear history</button>
+        </div></div>
+      <canvas id="chartNet" height="170" aria-label="Download and upload rate history chart" role="img"></canvas>
+      <p class="legend"><span class="sw gold"></span>Download <span class="sw red"></span>Upload
+        <span class="muted" id="chartNote"></span></p>
+    </div>
+    <div class="grid2">
+      <div class="panel"><h2>Interfaces</h2><div id="ifaceSummary"><p class="muted">Loading…</p></div>
+        <button class="btn ghost small" data-goto="interfaces">All interfaces</button></div>
+      <div class="panel"><h2>Listening ports</h2><div id="portSummary"><p class="muted">Loading…</p></div>
+        <button class="btn ghost small" data-goto="ports">All ports &amp; connections</button></div>
+    </div>
+    <p class="muted small" id="sysLine"></p>
+  </section>
+
+  <section id="view-interfaces" class="view" hidden>
+    <div class="panel"><div class="panel-head"><h2>Network interfaces</h2>
+      <span class="muted" id="ifaceCount"></span></div>
+      <div id="ifaceList"><p class="muted">Loading…</p></div>
+      <p class="muted small">Speed is shown only when the hardware reports it. Loopback traffic is
+        excluded from the headline download and upload rates.</p></div>
+    <div class="panel" id="ifaceDetail" hidden></div>
+  </section>
+
+  <section id="view-ports" class="view" hidden>
+    <div class="panel">
+      <div class="panel-head"><h2>Listening ports</h2><span class="muted" id="portCount"></span></div>
+      <div class="row-gap wrap">
+        <input id="portSearch" type="search" placeholder="Search port, process, or address" aria-label="Search listening ports">
+        <label class="sr" for="portProto">Protocol</label>
+        <select id="portProto" aria-label="Protocol filter">
+          <option value="all">TCP + UDP</option><option value="tcp">TCP only</option><option value="udp">UDP only</option>
+        </select>
+        <button class="btn ghost small" id="refreshPorts">Refresh now</button>
+      </div>
+      <div class="table-wrap"><table id="portTable">
+        <thead><tr><th>Port</th><th>Protocol</th><th>Address</th><th>Reachable from</th><th>Process</th></tr></thead>
+        <tbody id="portBody"></tbody>
+      </table></div>
+      <p class="muted small">Process names are shown for your own processes. Ports owned by other
+        users are labelled “owner not visible” because NetworkForge never requests administrator rights.</p>
+    </div>
+    <div class="panel"><h2>Active connections</h2><div id="connSummary"></div>
+      <div class="table-wrap"><table id="connTable">
+        <thead><tr><th>Protocol</th><th>Local</th><th>Remote</th><th>State</th></tr></thead>
+        <tbody id="connBody"></tbody>
+      </table></div></div>
+  </section>
+
+  <section id="view-wifi" class="view" hidden>
+    <div class="panel"><h2>Wi-Fi</h2><div id="wifiBody"><p class="muted">Loading…</p></div></div>
+  </section>
+
+  <section id="view-tools" class="view" hidden>
+    <div class="panel"><h2>Ping</h2>
+      <p class="muted small">Sends ICMP echo requests to a host you choose. Nothing is sent until you press Ping.</p>
+      <div class="row-gap wrap">
+        <input id="pingHost" type="text" placeholder="Hostname or IP address" aria-label="Ping host" autocomplete="off" spellcheck="false">
+        <label>Count <input id="pingCount" type="number" min="1" max="20" value="4" aria-label="Ping count"></label>
+        <button class="btn primary" id="pingBtn">Ping</button>
+        <button class="btn danger" id="pingCancel" hidden>Cancel ping</button>
+      </div>
+      <div id="pingResult" class="tool-result" role="status"></div>
+    </div>
+    <div class="panel"><h2>DNS lookup</h2>
+      <p class="muted small">Queries your configured DNS resolver for one record type. Nothing is sent until you press Look up.</p>
+      <div class="row-gap wrap">
+        <input id="dnsHost" type="text" placeholder="Hostname" aria-label="DNS host" autocomplete="off" spellcheck="false">
+        <label class="sr" for="dnsType">Record type</label>
+        <select id="dnsType" aria-label="DNS record type">
+          <option>A</option><option>AAAA</option><option>CNAME</option><option>MX</option><option>TXT</option><option>NS</option>
+        </select>
+        <button class="btn primary" id="dnsBtn">Look up</button>
+      </div>
+      <div id="dnsResult" class="tool-result" role="status"></div>
+    </div>
+    <div class="panel"><h2>Traceroute</h2>
+      <p class="muted small">Shows the route toward a host when traceroute or tracepath is installed. Nothing is sent until you press Trace.</p>
+      <div class="row-gap wrap">
+        <input id="traceHost" type="text" placeholder="Hostname or IP address" aria-label="Traceroute host" autocomplete="off" spellcheck="false">
+        <button class="btn primary" id="traceBtn">Trace</button>
+        <button class="btn danger" id="traceCancel" hidden>Cancel trace</button>
+      </div>
+      <div id="traceResult" class="tool-result" role="status"></div>
+    </div>
+    <div class="panel"><h2>Public IP address</h2>
+      <p>NetworkForge does not look up your public IP address. That would require contacting an
+        outside service, so it is deliberately omitted. Your local addresses, gateway, and DNS
+        servers are shown on the Overview and Interfaces views.</p></div>
+  </section>
+
+  <section id="view-guide" class="view" hidden>
+    <div class="panel"><h2>Guide</h2><div id="guideBody"></div></div>
+  </section>
+
+  <section id="view-settings" class="view" hidden>
+    <div class="panel"><h2>Settings</h2>
+      <label class="check block"><input type="checkbox" id="optMotion"> Reduce motion</label>
+      <label class="check block"><input type="checkbox" id="optLoopback"> Show loopback interface in lists</label>
+      <p class="muted small">Settings are stored only on this device. NetworkForge sends no data
+        over the network except the ping, DNS, and traceroute requests you start yourself in Tools.</p>
+      <button class="btn primary" id="saveSettings">Save settings</button>
+      <span id="settingsMsg" role="status"></span></div>
+  </section>
+
+  <section id="view-pro" class="view" hidden>
+    <div class="panel"><h2>Pro &amp; Sponsor</h2>
+      <p>NetworkForge is fully usable in this release. A Pro tier and sponsorship path are planned
+        architecture only: there is no checkout, no wallet address, and nothing to pay here yet.</p>
+      <p class="muted">When A.R.J publishes official Pro or sponsor details, they will appear in an
+        update and in the project repository. Do not send payment to any address claiming to
+        represent NetworkForge unless it is published there.</p>
+      <button class="btn ghost" id="githubBtn">Open A.R.J on GitHub</button></div>
+  </section>
+</main>
+
+<div id="toast" class="toast" role="status" hidden></div>
+
+<script src="guide.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
