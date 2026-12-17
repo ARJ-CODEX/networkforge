@@ -2,6 +2,7 @@
 /* NetworkForge preload by A.R.J. Narrow, explicit bridge only. */
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('networkForge', {
+  reportExitState: state => { ipcRenderer.invoke('back-law:state', state).catch(() => {}); },
   snapshot: () => ipcRenderer.invoke('nf:snapshot'),
   settingsGet: () => ipcRenderer.invoke('nf:settings-get'),
   settingsSet: s => ipcRenderer.invoke('nf:settings-set', s),

@@ -104,7 +104,22 @@ function renderSnap(s) {
   if (history.length > 300) history = history.slice(-300);
   if (currentView === 'overview') drawChart();
 }
+/* Periodic rerenders must not destroy keyboard focus on interface cards
+   or the detail Close button: capture identity, restore after rebuild. */
+function captureFocus(container) {
+  const a = document.activeElement;
+  if (!a || !container.contains(a)) return null;
+  if (a.dataset && a.dataset.iface) return { sel: `[data-iface="${CSS.escape(a.dataset.iface)}"]` };
+  if (a.id) return { sel: '#' + a.id };
+  return null;
+}
+function restoreFocus(container, saved) {
+  if (!saved) return;
+  const next = container.querySelector(saved.sel);
+  if (next) next.focus({ preventScroll: true });
+}
 function renderInterfaces(s) {
+  const savedFocus = captureFocus($('ifaceList'));
   const rows = visibleIfaces(s);
   $('ifaceCount').textContent = `${rows.length} interface(s)`;
   $('ifaceList').innerHTML = rows.map(i => {
@@ -121,15 +136,17 @@ function renderInterfaces(s) {
   }).join('') || '<p class="muted">No interfaces reported.</p>';
   document.querySelectorAll('[data-iface]').forEach(b =>
     b.addEventListener('click', () => renderIfaceDetail(b.dataset.iface)));
+  restoreFocus($('ifaceList'), savedFocus);
   if (selectedIface) renderIfaceDetail(selectedIface, true);
 }
 function renderIfaceDetail(name, keep) {
   const i = lastSnap && (lastSnap.interfaces || []).find(x => x.name === name);
   const panel = $('ifaceDetail');
-  if (!i) { panel.hidden = true; selectedIface = null; return; }
+  if (!i) { panel.hidden = true; selectedIface = null; delete panel.dataset.sig; return; }
   selectedIface = name;
   panel.hidden = false;
-  panel.innerHTML = `<div class="detail-head"><h2>${esc(i.name)}</h2>
+  const savedFocus = captureFocus(panel);
+  const html = `<div class="detail-head"><h2>${esc(i.name)}</h2>
       <button class="btn ghost small" id="ifaceClose">Close</button></div>
     <dl class="kv">
       <dt>State</dt><dd>${esc(i.state)}${i.carrier ? ' · carrier detected' : ''}</dd>
@@ -142,8 +159,12 @@ function renderIfaceDetail(name, keep) {
       <dt>Upload</dt><dd>${fmtRate(i.txRate)} · total ${fmtBytes(i.txBytes)} · ${i.txPackets} packets</dd>
       <dt>Errors / dropped</dt><dd>${i.rxErrors + i.txErrors} errors · ${i.rxDropped + i.txDropped} dropped</dd>
     </dl>`;
+  if (panel.dataset.sig === html) return;
+  panel.dataset.sig = html;
+  panel.innerHTML = html;
+  restoreFocus(panel, savedFocus);
   $('ifaceClose').addEventListener('click', () => {
-    panel.hidden = true; selectedIface = null;
+    panel.hidden = true; selectedIface = null; delete panel.dataset.sig;
   });
   if (!keep) panel.scrollIntoView({ block: 'nearest' });
 }
@@ -167,7 +188,8 @@ function renderPorts(s) {
     .map(([k, v]) => `${esc(k)}: ${v}`).join(' · ');
   $('connSummary').innerHTML =
     `<p>${c.total} sockets · ${c.established} established · ${c.listening} listening` +
-    `${states ? `<br><span class="muted small">${states}</span>` : ''}</p>`;
+    `${states ? `<br><span class="muted small">${states}</span>` : ''}` +
+    `${s.establishedTruncated ? `<br><span class="muted small">Established list truncated at 512 of ${s.establishedTotal}.</span>` : ''}</p>`;
   $('connBody').innerHTML = (s.established || []).slice(0, 200).map(p => `<tr>
       <td>${esc(p.proto.toUpperCase())}</td>
       <td class="addr">${esc(p.localAddress)}:${p.localPort}</td>
@@ -189,11 +211,17 @@ function renderWifi(s) {
   const rows = (w.networks || []).map(n => `<div class="list-row">
       <div class="grow"><strong>${esc(n.ssid)}</strong>${n.connected ? ' <span class="pill up">connected</span>' : ''}
         <div class="muted small">${esc(n.security)}${n.frequency ? ` · ${esc(n.frequency)}` : ''}</div></div>
-      <span><span class="bar signal"><i style="width:${Math.min(100, Math.max(0, n.signal))}%"></i></span> ${n.signal}%</span>
+      <span><span class="bar signal" data-pct="${Math.min(100, Math.max(0, n.signal))}"><i></i></span> ${n.signal}%</span>
     </div>`).join('');
   $('wifiBody').innerHTML =
     `<p class="muted small">Wireless interface(s): ${esc((w.interfaces || []).join(', '))}</p>${link}` +
     (rows || `<p>${esc(w.note || 'No nearby networks were reported.')}</p>`);
+  // CSP style-src 'self' blocks inline style attributes, so the signal
+  // width is applied through CSSOM (element.style), which CSP allows.
+  $('wifiBody').querySelectorAll('.bar.signal').forEach(bar => {
+    const fill = bar.querySelector('i');
+    if (fill) fill.style.width = Math.min(100, Math.max(0, Number(bar.dataset.pct) || 0)) + '%';
+  });
 }
 function drawChart() {
   const canvas = $('chartNet'); if (!canvas) return;
@@ -290,6 +318,7 @@ $('pingBtn').addEventListener('click', async () => {
 $('pingCancel').addEventListener('click', () => { if (pingJob) api.cancel(pingJob); });
 $('dnsBtn').addEventListener('click', async () => {
   const out = $('dnsResult');
+  dnsRunning = true;
   $('dnsBtn').disabled = true;
   out.innerHTML = '<p class="muted">Looking up…</p>';
   try {
@@ -300,7 +329,7 @@ $('dnsBtn').addEventListener('click', async () => {
         ? `<pre>${esc(r.records.join('\n'))}</pre>`
         : '<p class="muted">No records returned.</p>');
   } catch (e) { toolError(out, String(e && e.message || e)); }
-  finally { $('dnsBtn').disabled = false; }
+  finally { $('dnsBtn').disabled = false; dnsRunning = false; }
 });
 $('traceBtn').addEventListener('click', async () => {
   const out = $('traceResult');
@@ -348,3 +377,93 @@ $('saveSettings').addEventListener('click', async () => {
   await refresh();
   startTimer();
 })();
+
+/* ---------- Back law (2026-12-17) ----------
+   Internal Back/navigation is immediate unless unsaved changes or a running
+   operation would be lost; then a clear Keep/Discard (or Stay/Cancel)
+   choice is shown. The renderer also reports dirty/running state to the
+   main process, which asks Stay / Exit before the window closes. */
+function backLawConfirm({ title, body, keepLabel = 'Keep editing', discardLabel = 'Discard' }) {
+  return new Promise(resolve => {
+    const overlay = document.createElement('div');
+    overlay.setAttribute('role', 'alertdialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', title);
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;display:flex;' +
+      'align-items:center;justify-content:center;padding:18px;box-sizing:border-box;' +
+      'background:rgba(0,0,0,.72)';
+    const card = document.createElement('div');
+    card.style.cssText = 'box-sizing:border-box;width:min(440px,92vw);max-height:88vh;overflow:auto;' +
+      'background:linear-gradient(160deg,#1c1a17,#0a0a0c 55%);color:#f5efe2;' +
+      'border:1px solid #e8b33c;border-radius:16px;padding:22px;' +
+      'box-shadow:0 18px 50px rgba(0,0,0,.65),inset 0 1px 0 rgba(255,255,255,.14);' +
+      'font:15px/1.5 system-ui,sans-serif';
+    const h = document.createElement('h2');
+    h.textContent = title;
+    h.style.cssText = 'margin:0 0 10px;font-size:19px;color:#ffd977;overflow-wrap:anywhere';
+    const p = document.createElement('p');
+    p.textContent = body;
+    p.style.cssText = 'margin:0 0 18px;color:#e8e0cd;overflow-wrap:anywhere';
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap';
+    const keep = document.createElement('button');
+    keep.type = 'button'; keep.textContent = keepLabel;
+    keep.style.cssText = 'min-height:44px;padding:10px 18px;border-radius:10px;cursor:pointer;' +
+      'background:transparent;color:#ffd977;border:1px solid #e8b33c;font:inherit;font-weight:600';
+    const discard = document.createElement('button');
+    discard.type = 'button'; discard.textContent = discardLabel;
+    discard.style.cssText = 'min-height:44px;padding:10px 18px;border-radius:10px;cursor:pointer;' +
+      'background:linear-gradient(160deg,#ff4d55,#b3001b);color:#fff;border:1px solid #ff8a90;' +
+      'font:inherit;font-weight:700;box-shadow:inset 0 1px 0 rgba(255,255,255,.35)';
+    const done = value => {
+      document.removeEventListener('keydown', onKey, true);
+      overlay.remove();
+      resolve(value);
+    };
+    const onKey = e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); }
+    };
+    document.addEventListener('keydown', onKey, true);
+    keep.addEventListener('click', () => done(false));
+    discard.addEventListener('click', () => done(true));
+    overlay.addEventListener('click', e => { if (e.target === overlay) done(false); });
+    row.append(keep, discard);
+    card.append(h, p, row);
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
+    keep.focus();
+  });
+}
+let __backLawLastState = '';
+function backLawReport(bridge, dirty, running, detail) {
+  const state = { dirty: !!dirty, running: !!running, detail: detail || '' };
+  const key = JSON.stringify(state);
+  if (key === __backLawLastState) return;
+  __backLawLastState = key;
+  try {
+    if (bridge && typeof bridge.reportExitState === 'function') bridge.reportExitState(state);
+  } catch { /* main process also tracks running work itself */ }
+}
+function backLawWatch(bridge, check) {
+  const tick = () => {
+    try {
+      const r = check() || {};
+      backLawReport(bridge, r.dirty, r.running, r.detail);
+    } catch { /* a transient DOM state must never break the app */ }
+  };
+  tick();
+  setInterval(tick, 600);
+}
+
+let dnsRunning = false;
+backLawWatch(window.networkForge, () => {
+  const dirty = ($('optMotion') && $('optMotion').checked !== settings.reducedMotion) ||
+    ($('optLoopback') && $('optLoopback').checked !== settings.showLoopback);
+  const running = !!(pingJob || traceJob || dnsRunning);
+  return {
+    dirty: !!dirty,
+    running,
+    detail: running ? 'A network tool (ping, DNS, or traceroute) is still running.'
+      : dirty ? 'Network settings have unsaved changes.' : '',
+  };
+});

@@ -141,3 +141,18 @@ input[type=number]{width:84px}
 /* Card values such as IPv4 addresses should not wrap mid-address. */
 .cards{grid-template-columns:repeat(auto-fit,minmax(184px,1fr))}
 .card .value{font-size:27px;overflow-wrap:normal;word-break:keep-all}
+
+/* Visual overflow audit 2026-12-17: a full IPv6 DNS/gateway card value and a
+   long process name in the overview list overflowed their frames
+   (keep-all card values; flex row children with automatic min-width).
+   Values now wrap only when they must, numbers are tabular, and every
+   flex/grid child may shrink below its content size. */
+.cards{grid-template-columns:repeat(auto-fit,minmax(min(184px,100%),1fr))}
+.card .value{overflow-wrap:anywhere;word-break:normal;min-width:0;
+  font-variant-numeric:tabular-nums}
+.list-row>*{min-width:0;overflow-wrap:anywhere}
+.list-row .grow{min-width:min(220px,100%)}
+.grid2>*,.panel-head>*,.top-actions,.detail-head>*{min-width:0}
+.pill{max-width:100%;overflow-wrap:anywhere}
+.btn{overflow-wrap:anywhere}
+.drawer{max-width:86vw}

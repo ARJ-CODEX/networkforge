@@ -10,6 +10,7 @@ const path = require('path');
 const dns = require('dns');
 const { spawn } = require('child_process');
 const core = require('./core');
+const { killChildTree, watchChildExit } = require('./back-law');
 
 const OUTPUT_CAP = 2_000_000;
 const children = new Set();
@@ -19,18 +20,24 @@ function run(cmd, args, { timeoutMs = 15000, jobId = null } = {}) {
   return new Promise(resolve => {
     let out = '', err = '', done = false, child = null, timedOut = false, cancelled = false;
     try {
-      child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], shell: false });
+      child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], shell: false, detached: true });
     } catch (e) { return resolve({ code: -1, out, err: String(e && e.message || e), timedOut, cancelled }); }
     children.add(child);
     if (jobId) jobs.set(jobId, { child, markCancelled: () => { cancelled = true; } });
-    const timer = setTimeout(() => { timedOut = true; try { child.kill('SIGKILL'); } catch {} }, timeoutMs);
+    let hardTimer = null;
+    const timer = setTimeout(() => {
+      timedOut = true; killChildTree(child, 'SIGKILL');
+      hardTimer = setTimeout(() => finish(-1), 1500);
+    }, timeoutMs);
+    const cancelExitWatch = watchChildExit(child, code => finish(code));
     child.stdout.on('data', d => { if (out.length < OUTPUT_CAP) out += d; });
     child.stderr.on('data', d => { if (err.length < 100_000) err += d; });
     child.on('error', e => finish(-1, String(e && e.message || e)));
     child.on('close', code => finish(code == null ? -1 : code));
     function finish(code, e) {
       if (done) return; done = true;
-      clearTimeout(timer); children.delete(child);
+      clearTimeout(timer); if (hardTimer) clearTimeout(hardTimer);
+      cancelExitWatch(); children.delete(child);
       if (jobId && jobs.get(jobId) && jobs.get(jobId).child === child) jobs.delete(jobId);
       resolve({ code, out, err: e || err, timedOut, cancelled });
     }
@@ -40,15 +47,25 @@ function cancelJob(jobId) {
   const job = jobs.get(jobId);
   if (!job) return false;
   job.markCancelled();
-  try { job.child.kill('SIGTERM'); } catch {}
-  setTimeout(() => { try { job.child.kill('SIGKILL'); } catch {} }, 1500).unref();
+  killChildTree(job.child, 'SIGTERM');
+  // No unref(): an unref'd escalation timer may never fire if the app is
+  // quitting, leaving a SIGTERM-ignoring process group orphaned.
+  const t = setTimeout(() => killChildTree(job.child, 'SIGKILL'), 1500);
+  if (job.child.once) job.child.once('close', () => clearTimeout(t));
   return true;
 }
 function killAllChildren() {
-  for (const c of children) { try { c.kill('SIGKILL'); } catch {} }
+  for (const c of children) killChildTree(c, 'SIGKILL');
   children.clear(); jobs.clear();
 }
 function activeChildCount() { return children.size; }
+function activeJobCount() { return jobs.size; }
+/* Back law: confirmed exit waits for tool children to actually end. */
+async function killAllChildrenAndWait() {
+  const { killChildrenAndWait } = require('./back-law');
+  await killChildrenAndWait(children);
+  jobs.clear();
+}
 
 async function readText(p) { try { return await fsp.readFile(p, 'utf8'); } catch { return ''; } }
 function which(candidates) {
@@ -178,9 +195,12 @@ async function socketTables() {
   }
   for (const r of rows) { delete r.inode; r.exposure = core.exposureLabel(r.localAddress); }
   const listening = core.sortPorts(rows.filter(core.isListening));
-  return { source, rows: rows.slice(0, 8192), listening,
-    summary: core.summarizeConnections(rows),
-    established: rows.filter(r => r.state === 'ESTABLISHED' || r.state === 'ESTAB').slice(0, 512) };
+  const establishedAll = rows.filter(r => r.state === 'ESTABLISHED' || r.state === 'ESTAB');
+  return { source, rows: rows.slice(0, 8192), rowsTruncated: rows.length > 8192,
+    listening, summary: core.summarizeConnections(rows),
+    established: establishedAll.slice(0, 512),
+    establishedTruncated: establishedAll.length > 512,
+    establishedTotal: establishedAll.length };
 }
 
 /* ---------- Wi-Fi ---------- */
@@ -210,7 +230,14 @@ async function wifiInfo(interfaces) {
 }
 
 /* ---------- Snapshot and report ---------- */
-async function snapshot() {
+let snapshotInFlight = null;
+function snapshot() {
+  // Main-process single-flight: concurrent snapshots would interleave the
+  // prevNet rate baseline and the owners cache.
+  if (!snapshotInFlight) snapshotInFlight = snapshotOnce().finally(() => { snapshotInFlight = null; });
+  return snapshotInFlight;
+}
+async function snapshotOnce() {
   const [interfaces, gw, sockets] = await Promise.all([listInterfaces(), gatewayAndDns(), socketTables()]);
   const physical = interfaces.filter(i => !i.loopback);
   const wifi = await wifiInfo(interfaces);
@@ -219,6 +246,8 @@ async function snapshot() {
     txRate: physical.reduce((a, i) => a + (i.txRate || 0), 0),
     gateway: gw.gateway, routes: gw.routes, dns: gw.dns,
     listening: sockets.listening, established: sockets.established,
+    establishedTruncated: !!sockets.establishedTruncated,
+    establishedTotal: sockets.establishedTotal || 0,
     connections: sockets.summary, socketSource: sockets.source, wifi };
 }
 function buildReport(snap) {
@@ -254,7 +283,7 @@ async function pingTool(input) {
 }
 function withTimeout(promise, ms, label) {
   return Promise.race([promise, new Promise((_, reject) =>
-    setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)} seconds.`)), ms).unref())]);
+    setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)} seconds.`)), ms))]);
 }
 async function dnsTool(input) {
   const v = core.validateDnsRequest(input);
@@ -300,6 +329,6 @@ async function tracerouteTool(input) {
   return { ok: true, host: v.host, tool: traceroute ? 'traceroute' : 'tracepath', hops, raw: r.out.slice(0, 6000) };
 }
 
-module.exports = { run, cancelJob, killAllChildren, activeChildCount, which,
+module.exports = { run, cancelJob, killAllChildren, killAllChildrenAndWait, activeChildCount, activeJobCount, which,
   listInterfaces, gatewayAndDns, socketTables, wifiInfo, snapshot, buildReport,
   pingTool, dnsTool, tracerouteTool };

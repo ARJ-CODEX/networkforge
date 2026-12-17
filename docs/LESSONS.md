@@ -37,3 +37,65 @@ The overview screenshot showed `192.168.` / `1.1` wrapping inside stat cards. Fi
 ## 9. Debian packaging needs a disk-backed TMPDIR in this environment
 
 The first `.deb` build failed inside fpm's tar step because `/tmp` here is a 512 MB tmpfs shared with parallel builds; staging a ~300 MB unpacked app plus its xz archive does not fit reliably. Fix: build with `TMPDIR` pointing at a workspace directory on disk. A second attempt then hit a self-imposed 900-second timeout under heavy parallel load (load average above 10); building the `.deb` alone with a longer budget succeeded. Lesson: packaging failures should first be checked against tmpfs size and machine load before suspecting the app configuration.
+
+## Back law (2026-12-17)
+
+- **Lesson:** NetworkForge closed its window with no Stay/Exit question, so a stray
+  close could discard unsaved work or stop a running operation silently, and
+  child-process cleanup on quit was fire-and-forget.
+- **Fix:** the main process intercepts window `close` (`back-law.js`),
+  asks Stay / Exit (stronger wording when the renderer reports unsaved
+  changes or running work, or the main process knows work is running), and
+  after a confirmed Exit runs cleanup and awaits it (SIGTERM, bounded wait,
+  then SIGKILL for survivors) so no zombie/orphaned processes remain.
+  Internal Back/navigation is immediate unless unsaved data or a running
+  operation would be lost. Smoke/simulation runs bypass the prompt.
+- **Reuse:** keep the renderer dirty/running report honest whenever a new
+  editor or long operation is added, and cover the guard with
+  `tests/back-law.test.mjs`.
+
+## GameBoost-pattern audit (2026-12-17)
+
+- **Spawn settle/kill:** engine `run()` settled only on `close` and
+  timeout/cancel/kill-all signalled only the direct child, so a
+  grandchild inheriting the pipe could hang ping/traceroute and survive
+  as an orphan. Fix: `detached: true` process groups, `killChildTree`
+  group kill, `watchChildExit` exit-grace settle, hard settle after
+  timeout. The cancel escalation timer and the DNS timeout no longer
+  use `unref()`, which could silently never fire while quitting.
+- **CSP inline styles:** the Wi-Fi signal bar used
+  `style="width:…%"` in `innerHTML`, which `style-src 'self'` blocks, so
+  every signal bar rendered at 100%. The width now travels in
+  `data-pct` and is applied through CSSOM (`fill.style.width`); CSP was
+  not weakened. Verified in Electron: inline width computed to the
+  stylesheet default, CSSOM width computed to the exact percentage.
+- **Checked, not present:** no crash-recovery journal or auto-revert
+  timer; no renderer-supplied filesystem paths (interface names and
+  hosts are strictly validated, system files are fixed paths); no
+  multi-item read-back verification that samples only the first item.
+
+## Visual overflow audit (2026-12-17)
+- **Bug:** a full IPv6 address in the DNS stat card overflowed the card at
+  every size (`word-break:keep-all` on `.card .value`), and a long process
+  name in the overview port list pushed past the viewport at 1024px (flex
+  row children keep automatic min-width).
+- **Fix:** card values `overflow-wrap:anywhere` + tabular numbers (wrap only
+  when needed), `.list-row>*{min-width:0;overflow-wrap:anywhere}`, grid
+  tracks `minmax(min(184px,100%),1fr)`. Regression harness:
+  `tools/ui-overflow.js` with the extended hostile stub
+  (`tools/ui-stub-preload.js`), every view at 800x600/1024x768/1280x800
+  plus 22px root font; screenshots of failures under
+  `desktop-overflow-audit-2026-12-17-shots/networkforge/`.
+
+## Permanent-test audit (2026-12-17, group C)
+
+- **Fixed settings temp name** (`settings.json.tmp`) let concurrent
+  saves clobber each other / follow a planted symlink. Fix: unique
+  exclusive (`wx`) temp per save, as MonitorForge already had.
+- **Snapshot race + silent caps:** concurrent snapshots interleaved the
+  rate baseline (now main-process single-flight, verified by a real
+  engine test); established-connection list cap (512) and socket row
+  cap (8192) now carry truncated flags shown in the UI.
+- **Focus destroyed by periodic rerender:** interface cards and the
+  detail Close button lost focus every sample. Fix: capture/restore
+  focus identity; detail panel signature-guarded.

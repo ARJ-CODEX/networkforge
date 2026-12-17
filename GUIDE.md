@@ -4,7 +4,7 @@ NetworkForge by A.R.J (FORGE brand) is a native Ubuntu/Linux network monitor and
 
 ## Install and start
 
-AppImage: make the file executable (chmod +x NetworkForge-1.0.0-linux-x86_64.AppImage), then run it. Debian package: sudo apt install ./NetworkForge-1.0.0-linux-amd64.deb, then launch NetworkForge from the applications menu. Verify downloads with sha256sum -c SHA256SUMS.txt before installing. Packages are unsigned; the checksums are the integrity check.
+AppImage: make the file executable (chmod +x NetworkForge-1.0.1-linux-x86_64.AppImage), then run it. Debian package: sudo apt install ./NetworkForge-1.0.1-linux-amd64.deb, then launch NetworkForge from the applications menu. Verify downloads with sha256sum -c SHA256SUMS.txt before installing. Packages are unsigned; the checksums are the integrity check.
 
 ## Overview
 
@@ -61,3 +61,7 @@ Verified bug reporters may opt in to be credited by name and GitHub profile as d
 ## License
 
 Proprietary A.R.J License. See the LICENSE file in the repository.
+
+## Closing the app and unsaved changes
+
+Closing the NetworkForge window always asks Stay or Exit first, so the app never closes by accident from its main screen. The question is stronger when there are unsaved changes or work is running, and choosing Stay leaves everything untouched. Moving between views is immediate and keeps tool inputs and settings on screen. Running ping, DNS, or traceroute tools are called out in the exit question and are stopped only after you confirm Exit. After you confirm Exit, NetworkForge stops its own helper processes and waits for cleanup, so no zombie or orphaned processes are left behind. Your saved data and settings are preserved.

@@ -302,3 +302,31 @@ test('reduced motion and readable type in CSS', () => {
   assert.match(css, /body\.reduced-motion/);
   assert.match(css, /font-size:16px/);
 });
+
+/* ---- GameBoost-pattern audit regressions (2026-12-17) ---- */
+test('CSP: Wi-Fi signal width via CSSOM, no inline style attributes', () => {
+  for (const f of ['app.js', 'index.html', 'guide.js']) {
+    assert.ok(!read(f).includes('style="'), f + ' must not emit inline style attributes');
+  }
+  assert.match(read('index.html'), /style-src 'self'/);
+  assert.ok(!read('index.html').includes('unsafe-inline'));
+  assert.match(read('app.js'), /data-pct=/);
+  assert.match(read('app.js'), /fill\.style\.width/);
+});
+test('spawn: engine timeout group-kills grandchildren and settles promptly', async () => {
+  const engine = createRequire(import.meta.url)('../engine.js');
+  const t0 = Date.now();
+  const r = await engine.run('/bin/sh', ['-c', 'sleep 30 & echo $!; wait'],
+    { timeoutMs: 300 });
+  assert.ok(Date.now() - t0 < 4000, 'run settled after timeout');
+  assert.equal(r.timedOut, true);
+  const grandchild = Number(r.out.trim());
+  assert.ok(Number.isInteger(grandchild) && grandchild > 1);
+  let gone = false;
+  for (let i = 0; i < 30 && !gone; i++) {
+    try { process.kill(grandchild, 0); } catch { gone = true; }
+    if (!gone) await new Promise(res => setTimeout(res, 100));
+  }
+  assert.equal(gone, true, 'grandchild removed by process-group kill');
+  assert.ok(!read('engine.js').includes('.unref('), 'no unref escalation timers');
+});

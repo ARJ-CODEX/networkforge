@@ -1,0 +1,55 @@
+# NetworkForge 1.0.1
+
+Back-law release by A.R.J. Native Linux desktop application: AppImage and
+.deb (x64), unsigned; verify downloads against SHA256SUMS.
+
+- Closing the window now asks Stay / Exit first, with stronger wording when
+  unsaved changes or a running operation would be lost.
+- Internal Back/navigation is immediate unless unsaved data or a running
+  operation is at stake, then it asks with clear Keep/Discard options.
+- A confirmed exit runs cleanup and waits for helper processes to end, so
+  no zombie or orphaned processes remain. Saved data and settings are
+  preserved.
+
+- Tool processes (ping, traceroute) run in their own process group and
+  are killed as a group on timeout, cancel, and exit; no grandchild can
+  hang a tool or be left orphaned.
+- Fixed the Wi-Fi signal bars, which always rendered full because the
+  content security policy blocked their inline width; widths are now
+  applied through CSSOM without weakening the policy.
+
+- Permanent-test audit: settings saves use unique exclusive temp files, snapshots are single-flight, socket/interface caps report truncation, and refresh preserves keyboard focus.
+
+---
+
+# NetworkForge 1.0.0 — Release Notes
+
+Owner: A.R.J · Brand: FORGE · Platform: Ubuntu/Linux (x64), native installable packages only.
+
+## Downloads
+- `NetworkForge-1.0.0-linux-x86_64.AppImage` — `chmod +x` and run.
+- `NetworkForge-1.0.0-linux-amd64.deb` — `sudo apt install ./NetworkForge-1.0.0-linux-amd64.deb`.
+- Verify with `sha256sum -c SHA256SUMS.txt`.
+
+## Included
+- Interfaces with IPv4/IPv6 addresses and prefix lengths, MAC, state, MTU, link speed when reported, live rates, totals, packets, errors, and dropped packets; per-interface detail panel.
+- Traffic history chart (300 samples) with pause and 1–10 s refresh intervals; text and JSON report export generated locally.
+- Default gateway and configured DNS servers.
+- Listening TCP/UDP ports with search, protocol filter, reachability label, and owning process for your own processes; active connections summarised by state and protocol with established connections listed.
+- Wi-Fi networks (signal, security, frequency, connected marker) when wireless hardware and nmcli/iw are available; plain explanation otherwise.
+- Tools: ping (validated host, 1–20 packets, cancellable), DNS lookup (A, AAAA, CNAME, MX, TXT, NS), traceroute/tracepath (cancellable; graceful message when neither is installed).
+- Public IP lookup deliberately omitted.
+- Hamburger navigation with Back and Close, keyboard access, visible focus, reduced-motion support, full in-app guide and `GUIDE.md`.
+- Sandboxed renderer, context isolation, no Node integration, narrow validated IPC, no shell execution, CSP `connect-src 'none'`, no telemetry, settings stored locally, single instance, no orphaned timers or helper processes on close.
+- Rust assessed and deferred on measured evidence (see `docs/RUST_ASSESSMENT.md`); the JavaScript path is the shipped path.
+
+## Honest limitations
+- Packages are unsigned; verify the SHA-256 checksums.
+- Link speed, Wi-Fi, and some interface details depend on hardware and drivers exposing them; virtual machines often report less.
+- Process owners are visible only for your own processes; NetworkForge never requests administrator rights.
+- Ping needs an ICMP socket; restricted containers may refuse it, and the app says so plainly.
+- Traceroute needs traceroute or tracepath installed; NetworkForge does not install software.
+- Pro/sponsor is architecture placeholder only: no checkout, no wallet address.
+
+## License
+Proprietary A.R.J License (see `LICENSE`). Not MIT.
