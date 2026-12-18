@@ -48,6 +48,10 @@ Verified bug reporters may opt in to be credited by name and GitHub profile as d
 
 Proprietary A.R.J License. See `LICENSE`. Copyright (c) A.R.J. All rights reserved.
 
+## Version 1.0.2 — scrollability fix
+
+The navigation drawer now scrolls vertically, so every menu item stays reachable in short windows and at larger font sizes.
+
 ## Version 1.0.1 — closing and unsaved changes
 
 Closing the NetworkForge window always asks **Stay** or **Exit** first, so the
@@ -59,7 +63,7 @@ After you confirm Exit, NetworkForge stops its own helper processes and waits
 for cleanup, so no zombie or orphaned processes are left behind. Saved
 data and settings are preserved.
 
-Download NetworkForge 1.0.1 (AppImage or .deb, Linux x86_64, unsigned) from
+Download NetworkForge 1.0.2 (AppImage or .deb, Linux x86_64, unsigned) from
 the official releases page:
 https://github.com/ARJ-CODEX/networkforge/releases — verify your download
 against the published `SHA256SUMS` before installing.

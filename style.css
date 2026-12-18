@@ -156,3 +156,8 @@ input[type=number]{width:84px}
 .pill{max-width:100%;overflow-wrap:anywhere}
 .btn{overflow-wrap:anywhere}
 .drawer{max-width:86vw}
+
+/* Scrollability audit 2026-12-18: the fixed-height drawer had no
+   overflow-y, so nav items below the window height were unreachable
+   (no scroller). Let the drawer scroll internally. */
+.drawer{overflow-y:auto}

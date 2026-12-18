@@ -4,7 +4,7 @@ NetworkForge by A.R.J (FORGE brand) is a native Ubuntu/Linux network monitor and
 
 ## Install and start
 
-AppImage: make the file executable (chmod +x NetworkForge-1.0.1-linux-x86_64.AppImage), then run it. Debian package: sudo apt install ./NetworkForge-1.0.1-linux-amd64.deb, then launch NetworkForge from the applications menu. Verify downloads with sha256sum -c SHA256SUMS.txt before installing. Packages are unsigned; the checksums are the integrity check.
+AppImage: make the file executable (chmod +x NetworkForge-1.0.2-linux-x86_64.AppImage), then run it. Debian package: sudo apt install ./NetworkForge-1.0.2-linux-amd64.deb, then launch NetworkForge from the applications menu. Verify downloads with sha256sum -c SHA256SUMS.txt before installing. Packages are unsigned; the checksums are the integrity check.
 
 ## Overview
 
