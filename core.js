@@ -32,6 +32,9 @@ function isIPv6(s) {
   if (s.endsWith(':') && !s.endsWith('::')) return false;
   const groups = s.split(':').filter(x => x !== '');
   if (groups.length > 8) return false;
+  // '::' compresses at least one zero group, so 8 explicit groups plus
+  // '::' (e.g. 1:2:3:4:5:6:7:8::) is not a valid IPv6 address.
+  if (s.includes('::') && groups.length > 7) return false;
   if (!s.includes('::') && groups.length !== 8) return false;
   return groups.every(g => /^[0-9a-fA-F]{1,4}$/.test(g));
 }
@@ -165,6 +168,7 @@ function parseSs(text) {
     const local = splitAddrPort(p[4]);
     const peer = p[5] ? splitAddrPort(p[5]) : { address: '*', port: null };
     if (local.port == null || !(local.port >= 0 && local.port <= 65535)) continue;
+    if (peer.port != null && !(peer.port >= 0 && peer.port <= 65535)) peer.port = null;
     let process = null, pid = null;
     const rest = p.slice(6).join(' ');
     const um = rest.match(/users:\(\("([^"]{1,128})",pid=(\d+),fd=\d+\)\)/);
@@ -209,8 +213,9 @@ function parseProcNet(text, proto, v6) {
     if (proto === 'udp' && state === 'UNCONN') state = 'LISTEN';
     rows.push({ proto, state, localAddress, localPort: parseInt(lPort, 16),
       peerAddress: (v6 ? hexToIPv6(rAddr) : hexToIPv4(rAddr)) || '*',
-      peerPort: rPort ? parseInt(rPort, 16) : null,
-      uid: Number(p[7]), inode: p[9], process: null, pid: null });
+      peerPort: /^[0-9A-Fa-f]{1,4}$/.test(rPort || '') ? parseInt(rPort, 16) : null,
+      uid: Number.isFinite(Number(p[7])) ? Number(p[7]) : null,
+      inode: p[9], process: null, pid: null });
     if (rows.length >= 16384) break;
   }
   return rows.filter(r => Number.isInteger(r.localPort) && r.localPort >= 0 && r.localPort <= 65535);
@@ -259,7 +264,8 @@ function parseNmcliWifi(text) {
     if (!line.trim()) continue;
     const fields = []; let cur = '';
     for (let i = 0; i < line.length; i++) {
-      if (line[i] === '\\' && line[i + 1] === ':') { cur += ':'; i++; }
+      // nmcli terse mode escapes both ':' and '\\' with a backslash.
+      if (line[i] === '\\' && (line[i + 1] === ':' || line[i + 1] === '\\')) { cur += line[i + 1]; i++; }
       else if (line[i] === ':') { fields.push(cur); cur = ''; }
       else cur += line[i];
     }
@@ -267,7 +273,8 @@ function parseNmcliWifi(text) {
     if (fields.length < 5) continue;
     const [inUse, ssid, signal, security, freq] = fields;
     rows.push({ connected: inUse === '*', ssid: cleanText(ssid, 64) || '(hidden network)',
-      signal: clamp(Number(signal) || 0, 0, 100), security: cleanText(security, 40) || 'open',
+      signal: clamp(Number(signal) || 0, 0, 100),
+      security: !cleanText(security, 40) || cleanText(security, 40) === '--' ? 'open' : cleanText(security, 40),
       frequency: cleanText(freq, 24) });
     if (rows.length >= 128) break;
   }
@@ -331,8 +338,9 @@ function validateSettings(input) {
     reducedMotion: s.reducedMotion === true, showLoopback: s.showLoopback === true };
 }
 function ringPush(arr, item, cap = 300) {
+  const limit = Number.isFinite(Number(cap)) ? Math.max(0, Math.floor(Number(cap))) : 300;
   const out = Array.isArray(arr) ? arr.slice() : [];
-  out.push(item); while (out.length > cap) out.shift(); return out;
+  out.push(item); while (out.length > limit) out.shift(); return out;
 }
 function buildReportText(report) {
   const r = report || {}; const lines = [];
@@ -346,9 +354,17 @@ function buildReportText(report) {
     for (const a of i.addresses || []) lines.push(`    ${a.family} ${a.address}/${a.prefixLength == null ? '?' : a.prefixLength}`);
     lines.push(`    received ${formatBytes(i.rxBytes)} (${formatRate(i.rxRate || 0)}), sent ${formatBytes(i.txBytes)} (${formatRate(i.txRate || 0)})`);
   }
-  lines.push('', `Listening ports: ${(r.listening || []).length}`);
+  lines.push('', `Listening ports: ${r.listeningTotal != null ? r.listeningTotal : (r.listening || []).length}` +
+    `${r.listeningTruncated ? ` (first ${(r.listening || []).length} listed)` : ''}`);
   for (const p of r.listening || []) {
-    lines.push(`- ${p.proto.toUpperCase()} ${p.localAddress}:${p.localPort} (${exposureLabel(p.localAddress)})${p.process ? ` — ${p.process}${p.pid ? ` (PID ${p.pid})` : ''}` : ' — owner not visible'}`);
+    lines.push(`- ${String(p.proto || '').toUpperCase()} ${p.localAddress}:${p.localPort} (${exposureLabel(p.localAddress)})${p.process ? ` — ${p.process}${p.pid ? ` (PID ${p.pid})` : ''}` : ' — owner not visible'}`);
+  }
+  if ((r.established || []).length) {
+    lines.push('', `Established connections listed: ${r.established.length}` +
+      `${r.establishedTruncated ? ` of ${r.establishedTotal}` : ''}`);
+    for (const p of r.established) {
+      lines.push(`- ${String(p.proto || '').toUpperCase()} ${p.localAddress}:${p.localPort} -> ${p.peerAddress}:${p.peerPort == null ? '*' : p.peerPort}`);
+    }
   }
   const c = r.connections || {};
   lines.push('', `Connections: ${c.total || 0} total, ${c.established || 0} established, ${c.listening || 0} listening`);

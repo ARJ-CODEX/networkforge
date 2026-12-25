@@ -48,6 +48,15 @@ Verified bug reporters may opt in to be credited by name and GitHub profile as d
 
 Proprietary A.R.J License. See `LICENSE`. Copyright (c) A.R.J. All rights reserved.
 
+## Version 1.0.3 — deep hardening
+
+Tool runs are concurrency-gated with duplicate job IDs rejected, output
+caps are exact, and split multi-byte UTF-8 survives pipe chunking. IPv6,
+port, and Wi-Fi parsing were hardened, settings saves commit only after
+an atomic rename with rollback on failure, and exports report success
+only after the write completes. The renderer gained a trusted-sender IPC
+guard, permission denial, and blocked webview attachment and redirects.
+
 ## Version 1.0.2 — scrollability fix
 
 The navigation drawer now scrolls vertically, so every menu item stays reachable in short windows and at larger font sizes.
@@ -63,7 +72,7 @@ After you confirm Exit, NetworkForge stops its own helper processes and waits
 for cleanup, so no zombie or orphaned processes are left behind. Saved
 data and settings are preserved.
 
-Download NetworkForge 1.0.2 (AppImage or .deb, Linux x86_64, unsigned) from
+Download NetworkForge 1.0.3 (AppImage or .deb, Linux x86_64, unsigned) from
 the official releases page:
 https://github.com/ARJ-CODEX/networkforge/releases — verify your download
 against the published `SHA256SUMS` before installing.

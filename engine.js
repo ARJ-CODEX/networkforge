@@ -13,8 +13,25 @@ const core = require('./core');
 const { killChildTree, watchChildExit } = require('./back-law');
 
 const OUTPUT_CAP = 2_000_000;
+const MAX_JOBS = 4; // concurrent user tools (ping/traceroute)
+const MAX_DNS = 2;
+const LISTENING_CAP = 2048;
+let dnsInFlight = 0;
+const APP_VERSION = (() => {
+  try {
+    const v = require('./package.json').version;
+    return /^\d+\.\d+\.\d+$/.test(v) ? v : 'unknown';
+  } catch { return 'unknown'; }
+})();
 const children = new Set();
 const jobs = new Map(); // jobId -> child, for user-cancelled tools
+/* Reject duplicate job ids (the first job would become uncancellable)
+   and unbounded concurrent tools spawned through IPC. */
+function jobGate(jobId) {
+  if (jobId && jobs.has(jobId)) return 'That tool is already running.';
+  if (jobs.size >= MAX_JOBS) return 'Too many network tools are already running. Wait for one to finish.';
+  return null;
+}
 
 function run(cmd, args, { timeoutMs = 15000, jobId = null } = {}) {
   return new Promise(resolve => {
@@ -30,8 +47,12 @@ function run(cmd, args, { timeoutMs = 15000, jobId = null } = {}) {
       hardTimer = setTimeout(() => finish(-1), 1500);
     }, timeoutMs);
     const cancelExitWatch = watchChildExit(child, code => finish(code));
-    child.stdout.on('data', d => { if (out.length < OUTPUT_CAP) out += d; });
-    child.stderr.on('data', d => { if (err.length < 100_000) err += d; });
+    // setEncoding keeps multi-byte UTF-8 (SSIDs, process names) intact
+    // when a character is split across pipe chunks; caps are exact.
+    if (child.stdout.setEncoding) child.stdout.setEncoding('utf8');
+    if (child.stderr.setEncoding) child.stderr.setEncoding('utf8');
+    child.stdout.on('data', d => { if (out.length < OUTPUT_CAP) out += String(d).slice(0, OUTPUT_CAP - out.length); });
+    child.stderr.on('data', d => { if (err.length < 100_000) err += String(d).slice(0, 100_000 - err.length); });
     child.on('error', e => finish(-1, String(e && e.message || e)));
     child.on('close', code => finish(code == null ? -1 : code));
     function finish(code, e) {
@@ -51,7 +72,10 @@ function cancelJob(jobId) {
   // No unref(): an unref'd escalation timer may never fire if the app is
   // quitting, leaving a SIGTERM-ignoring process group orphaned.
   const t = setTimeout(() => killChildTree(job.child, 'SIGKILL'), 1500);
-  if (job.child.once) job.child.once('close', () => clearTimeout(t));
+  if (job.child.once) {
+    job.child.once('close', () => clearTimeout(t));
+    job.child.once('exit', () => clearTimeout(t));
+  }
   return true;
 }
 function killAllChildren() {
@@ -59,7 +83,7 @@ function killAllChildren() {
   children.clear(); jobs.clear();
 }
 function activeChildCount() { return children.size; }
-function activeJobCount() { return jobs.size; }
+function activeJobCount() { return jobs.size + dnsInFlight; }
 /* Back law: confirmed exit waits for tool children to actually end. */
 async function killAllChildrenAndWait() {
   const { killChildrenAndWait } = require('./back-law');
@@ -67,7 +91,22 @@ async function killAllChildrenAndWait() {
   jobs.clear();
 }
 
-async function readText(p) { try { return await fsp.readFile(p, 'utf8'); } catch { return ''; } }
+/* Bounded read: a planted symlink (e.g. /etc/resolv.conf -> a huge file)
+   must not exhaust memory. /proc tables get a larger cap than sysfs. */
+async function readText(p, cap = 262144) {
+  let handle = null;
+  try {
+    handle = await fsp.open(p, 'r');
+    const chunks = []; let total = 0;
+    while (total < cap) {
+      const buf = Buffer.alloc(Math.min(65536, cap - total));
+      const { bytesRead } = await handle.read(buf, 0, buf.length, null);
+      if (!bytesRead) break;
+      chunks.push(buf.subarray(0, bytesRead)); total += bytesRead;
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  } catch { return ''; } finally { if (handle) await handle.close().catch(() => {}); }
+}
 function which(candidates) {
   for (const c of candidates) { try { fs.accessSync(c, fs.constants.X_OK); return c; } catch {} }
   return null;
@@ -76,7 +115,7 @@ function which(candidates) {
 /* ---------- Interfaces ---------- */
 let prevNet = null, prevNetAt = 0;
 async function listInterfaces() {
-  const counters = core.parseNetDev(await readText('/proc/net/dev'));
+  const counters = core.parseNetDev(await readText('/proc/net/dev', 1048576));
   const now = Date.now();
   const rated = prevNet ? core.netRates(prevNet, counters, (now - prevNetAt) / 1000)
     : counters.map(r => ({ ...r, rxRate: 0, txRate: 0 }));
@@ -127,26 +166,38 @@ async function gatewayAndDns() {
    Only processes the current user may inspect appear; others stay
    honestly labelled as not visible. No administrator rights are used. */
 let ownersCache = { at: 0, map: null };
-async function inodeOwners() {
+let ownersInFlight = null;
+function inodeOwners() {
+  if (!ownersInFlight) ownersInFlight = inodeOwnersOnce().finally(() => { ownersInFlight = null; });
+  return ownersInFlight;
+}
+async function inodeOwnersOnce() {
   // Cached briefly: scanning every /proc/<pid>/fd on each 2s sample is the
   // most expensive part of a snapshot, and owners change slowly.
   if (ownersCache.map && Date.now() - ownersCache.at < 5000) return ownersCache.map;
   const map = new Map();
   let pids = [];
   try { pids = (await fsp.readdir('/proc')).filter(n => /^\d+$/.test(n)).slice(0, 8192); } catch { return map; }
-  await Promise.all(pids.map(async pidStr => {
-    const pid = Number(pidStr);
-    let fds = [];
-    try { fds = await fsp.readdir(`/proc/${pidStr}/fd`); } catch { return; }
-    let comm = null;
-    for (const fd of fds.slice(0, 4096)) {
-      let link = '';
-      try { link = await fsp.readlink(`/proc/${pidStr}/fd/${fd}`); } catch { continue; }
-      const m = link.match(/^socket:\[(\d+)\]$/); if (!m) continue;
-      if (comm === null) comm = core.cleanText(await readText(`/proc/${pidStr}/comm`), 128) || 'process';
-      if (!map.has(m[1])) map.set(m[1], { process: comm, pid });
+  // Bounded concurrency: fanning out over every pid at once can exhaust
+  // file descriptors on a busy desktop.
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(64, pids.length) }, async () => {
+    while (cursor < pids.length) {
+      const pidStr = pids[cursor++];
+      const pid = Number(pidStr);
+      let fds = [];
+      try { fds = await fsp.readdir(`/proc/${pidStr}/fd`); } catch { continue; }
+      let comm = null;
+      for (const fd of fds.slice(0, 4096)) {
+        let link = '';
+        try { link = await fsp.readlink(`/proc/${pidStr}/fd/${fd}`); } catch { continue; }
+        const m = link.match(/^socket:\[(\d+)\]$/); if (!m) continue;
+        if (comm === null) comm = core.cleanText(await readText(`/proc/${pidStr}/comm`), 128) || 'process';
+        if (!map.has(m[1])) map.set(m[1], { process: comm, pid });
+      }
     }
-  }));
+  });
+  await Promise.all(workers);
   ownersCache = { at: Date.now(), map };
   return map;
 }
@@ -163,8 +214,8 @@ async function socketTables() {
   }
   if (source === 'proc') {
     const [tcp, tcp6, udp, udp6] = await Promise.all([
-      readText('/proc/net/tcp'), readText('/proc/net/tcp6'),
-      readText('/proc/net/udp'), readText('/proc/net/udp6')]);
+      readText('/proc/net/tcp', 8388608), readText('/proc/net/tcp6', 8388608),
+      readText('/proc/net/udp', 8388608), readText('/proc/net/udp6', 8388608)]);
     rows = [...core.parseProcNet(tcp, 'tcp', false), ...core.parseProcNet(tcp6, 'tcp', true),
       ...core.parseProcNet(udp, 'udp', false), ...core.parseProcNet(udp6, 'udp', true)];
   }
@@ -177,27 +228,33 @@ async function socketTables() {
     } else {
       // ss rows carry no inode; match listening rows by proto+port against /proc tables.
       const [tcp, tcp6, udp, udp6] = await Promise.all([
-        readText('/proc/net/tcp'), readText('/proc/net/tcp6'),
-        readText('/proc/net/udp'), readText('/proc/net/udp6')]);
+        readText('/proc/net/tcp', 8388608), readText('/proc/net/tcp6', 8388608),
+        readText('/proc/net/udp', 8388608), readText('/proc/net/udp6', 8388608)]);
       const procRows = [...core.parseProcNet(tcp, 'tcp', false), ...core.parseProcNet(tcp6, 'tcp', true),
         ...core.parseProcNet(udp, 'udp', false), ...core.parseProcNet(udp6, 'udp', true)];
+      // Key includes the bind address: two sockets may share proto+port
+      // on different addresses, and guessing would misattribute owners.
+      const keyOf = r => `${r.proto}:${String(r.localAddress).split('%')[0]}:${r.localPort}:${r.state}`;
       const byKey = new Map();
       for (const r of procRows) {
         const o = owners.get(String(r.inode));
-        if (o) byKey.set(`${r.proto}:${r.localPort}:${r.state}`, o);
+        if (o) byKey.set(keyOf(r), o);
       }
       for (const r of rows) {
         if (r.process) continue;
-        const o = byKey.get(`${r.proto}:${r.localPort}:${r.state}`);
+        const o = byKey.get(keyOf(r));
         if (o) { r.process = o.process; r.pid = o.pid; }
       }
     }
   }
   for (const r of rows) { delete r.inode; r.exposure = core.exposureLabel(r.localAddress); }
-  const listening = core.sortPorts(rows.filter(core.isListening));
+  const listeningAll = core.sortPorts(rows.filter(core.isListening));
   const establishedAll = rows.filter(r => r.state === 'ESTABLISHED' || r.state === 'ESTAB');
   return { source, rows: rows.slice(0, 8192), rowsTruncated: rows.length > 8192,
-    listening, summary: core.summarizeConnections(rows),
+    listening: listeningAll.slice(0, LISTENING_CAP),
+    listeningTotal: listeningAll.length,
+    listeningTruncated: listeningAll.length > LISTENING_CAP,
+    summary: core.summarizeConnections(rows),
     established: establishedAll.slice(0, 512),
     establishedTruncated: establishedAll.length > 512,
     establishedTotal: establishedAll.length };
@@ -245,16 +302,22 @@ async function snapshotOnce() {
     rxRate: physical.reduce((a, i) => a + (i.rxRate || 0), 0),
     txRate: physical.reduce((a, i) => a + (i.txRate || 0), 0),
     gateway: gw.gateway, routes: gw.routes, dns: gw.dns,
-    listening: sockets.listening, established: sockets.established,
+    listening: sockets.listening, listeningTotal: sockets.listeningTotal,
+    listeningTruncated: !!sockets.listeningTruncated,
+    established: sockets.established,
     establishedTruncated: !!sockets.establishedTruncated,
     establishedTotal: sockets.establishedTotal || 0,
     connections: sockets.summary, socketSource: sockets.source, wifi };
 }
 function buildReport(snap) {
-  return { app: 'NetworkForge', owner: 'A.R.J', brand: 'FORGE', version: '1.0.0',
+  return { app: 'NetworkForge', owner: 'A.R.J', brand: 'FORGE', version: APP_VERSION,
     generatedAt: new Date(snap.at).toISOString(), hostname: snap.hostname,
     gateway: snap.gateway, dns: snap.dns, interfaces: snap.interfaces,
-    listening: snap.listening, connections: snap.connections, wifi: snap.wifi,
+    listening: snap.listening, listeningTotal: snap.listeningTotal,
+    listeningTruncated: !!snap.listeningTruncated,
+    established: snap.established || [], establishedTotal: snap.establishedTotal || 0,
+    establishedTruncated: !!snap.establishedTruncated,
+    connections: snap.connections, wifi: snap.wifi,
     note: 'Generated locally by NetworkForge. Public IP lookup is not included. No data was sent over the network to create this report.' };
 }
 
@@ -263,6 +326,7 @@ async function pingTool(input) {
   const v = core.validatePingRequest(input);
   if (!v.ok) return { ok: false, error: v.error };
   const jobId = core.validateJobId(input);
+  const gate = jobGate(jobId); if (gate) return { ok: false, error: gate };
   const ping = which(['/usr/bin/ping', '/bin/ping']);
   if (!ping) return { ok: false, error: 'The ping program is not installed on this device.' };
   // Fixed argument array; the validated host is a single argument and can
@@ -282,12 +346,16 @@ async function pingTool(input) {
   return { ok: true, host: v.host, ...parsed, raw };
 }
 function withTimeout(promise, ms, label) {
-  return Promise.race([promise, new Promise((_, reject) =>
-    setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)} seconds.`)), ms))]);
+  let timer = null;
+  return Promise.race([promise, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${Math.round(ms / 1000)} seconds.`)), ms);
+  })]).finally(() => clearTimeout(timer));
 }
 async function dnsTool(input) {
   const v = core.validateDnsRequest(input);
   if (!v.ok) return { ok: false, error: v.error };
+  if (dnsInFlight >= MAX_DNS) return { ok: false, error: 'A DNS lookup is already running. Wait for it to finish.' };
+  dnsInFlight++;
   try {
     let records;
     if (v.type === 'A') records = await withTimeout(dns.promises.resolve4(v.host, { ttl: true }), 10000, 'DNS lookup');
@@ -304,12 +372,13 @@ async function dnsTool(input) {
       ? `No ${v.type} records were found for ${v.host}.`
       : core.cleanText(e && e.message, 300) || 'DNS lookup failed.';
     return { ok: false, error };
-  }
+  } finally { dnsInFlight--; }
 }
 async function tracerouteTool(input) {
   const v = core.validateHost(input && input.host);
   if (!v.ok) return { ok: false, error: v.error };
   const jobId = core.validateJobId(input);
+  const gate = jobGate(jobId); if (gate) return { ok: false, error: gate };
   const traceroute = which(['/usr/bin/traceroute', '/usr/sbin/traceroute', '/bin/traceroute']);
   const tracepath = which(['/usr/bin/tracepath', '/bin/tracepath']);
   if (!traceroute && !tracepath) {
@@ -329,6 +398,6 @@ async function tracerouteTool(input) {
   return { ok: true, host: v.host, tool: traceroute ? 'traceroute' : 'tracepath', hops, raw: r.out.slice(0, 6000) };
 }
 
-module.exports = { run, cancelJob, killAllChildren, killAllChildrenAndWait, activeChildCount, activeJobCount, which,
+module.exports = { run, cancelJob, killAllChildren, killAllChildrenAndWait, activeChildCount, activeJobCount, which, APP_VERSION,
   listInterfaces, gatewayAndDns, socketTables, wifiInfo, snapshot, buildReport,
   pingTool, dnsTool, tracerouteTool };

@@ -1,5 +1,17 @@
 node_modules/
 dist/
+release/
+.build-tmp/
 rust/target/
 bin/
+coverage/
 *.log
+*.AppImage
+*.deb
+SHA256SUMS
+SHA256SUMS.txt
+ui-smoke-overview.png
+.env
+.env.*
+!.env.example
+*.tmp-*

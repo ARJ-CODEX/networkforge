@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.3 — 2026-12-25
+
+- Deep hardening: tool concurrency gates with duplicate job IDs rejected,
+  exact output caps, split multi-byte UTF-8 preserved across pipe chunks,
+  and whole process groups killed on timeout, cancel, and exit.
+- Hardened IPv6, port, and Wi-Fi parsing; peer ports are never NaN and a
+  failed probe is never reported as a 0 ms / OK reading.
+- Settings saves are serialized and commit only after an atomic rename;
+  exports are atomic and report success only after the write completes.
+- Trusted-sender IPC guard, permission denial, and blocked webview
+  attachment and redirects; report version matches the package version.
+- Unsigned Linux x86_64 AppImage and .deb; verify the SHA-256 checksums.
+
 ## 1.0.2 — 2026-12-18
 
 - Scrollability fix (2026-12-18 scroll audit): the navigation drawer now scrolls vertically, so every menu item stays reachable in short windows and at larger font sizes.

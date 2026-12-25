@@ -1,3 +1,31 @@
+# NetworkForge 1.0.3
+
+Deep-hardening release by A.R.J (2026-12-25). Native Linux desktop
+application: AppImage and .deb (x64), unsigned; verify downloads
+against SHA256SUMS.
+
+- Tool runs are concurrency-gated and duplicate job IDs are rejected, so
+  a running ping or traceroute always stays cancellable; output caps are
+  exact and split multi-byte UTF-8 (SSIDs, process names) survives pipe
+  chunking.
+- IPv6, listening-port, and Wi-Fi parsing hardened: peer ports are never
+  NaN, escaped SSIDs parse correctly, and a failed probe is never shown
+  as a 0 ms / OK reading.
+- Settings saves are serialized and commit only after an atomic rename;
+  report exports are atomic and success is reported only after the write
+  completes, with failures reported honestly.
+- Stronger renderer hardening: trusted-sender IPC guard, permission
+  denial, webview attachment and redirects blocked.
+- History and list rendering are capped, duplicate history samples are
+  avoided, and keyboard focus is preserved across refreshes.
+
+Downloads:
+- `NetworkForge-1.0.3-linux-x86_64.AppImage` — `chmod +x` and run.
+- `NetworkForge-1.0.3-linux-amd64.deb` — `sudo apt install ./NetworkForge-1.0.3-linux-amd64.deb`.
+- Verify with `sha256sum -c SHA256SUMS` before installing.
+
+---
+
 # NetworkForge 1.0.2
 
 Scrollability-fix release by A.R.J (2026-12-18). Native Linux desktop

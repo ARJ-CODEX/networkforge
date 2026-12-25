@@ -2,7 +2,20 @@
 /* NetworkForge renderer by A.R.J. No Node access; narrow preload bridge only.
    All system-supplied strings are escaped before insertion. */
 const $ = id => document.getElementById(id);
-const api = window.networkForge;
+/* If the preload bridge is missing, every action fails honestly with a
+   message instead of throwing and leaving controls dead. */
+const api = window.networkForge || {
+  reportExitState: () => {},
+  snapshot: async () => { throw new Error('the NetworkForge bridge is unavailable'); },
+  settingsGet: async () => { throw new Error('the NetworkForge bridge is unavailable'); },
+  settingsSet: async () => { throw new Error('the NetworkForge bridge is unavailable'); },
+  ping: async () => ({ ok: false, error: 'The NetworkForge bridge is unavailable.' }),
+  dns: async () => ({ ok: false, error: 'The NetworkForge bridge is unavailable.' }),
+  traceroute: async () => ({ ok: false, error: 'The NetworkForge bridge is unavailable.' }),
+  cancel: async () => ({ ok: false }),
+  exportReport: async () => ({ ok: false, error: 'The NetworkForge bridge is unavailable.' }),
+  openGithub: async () => ({ ok: false, error: 'The NetworkForge bridge is unavailable.' }),
+};
 let settings = { intervalMs: 2000, reducedMotion: false, showLoopback: false };
 let timer = null, paused = false, busy = false;
 let history = [], lastSnap = null, selectedIface = null;
@@ -32,7 +45,10 @@ function toast(msg) {
 
 /* ---------- Navigation: hamburger drawer, Back stack, Close ---------- */
 function showView(name, push = true) {
-  if (push && name !== currentView) viewStack.push(currentView);
+  if (push && name !== currentView) {
+    viewStack.push(currentView);
+    if (viewStack.length > 50) viewStack.splice(0, viewStack.length - 50);
+  }
   currentView = name;
   document.querySelectorAll('.view').forEach(v => { v.hidden = v.id !== 'view-' + name; });
   document.querySelectorAll('.nav-item').forEach(b =>
@@ -48,8 +64,12 @@ function openDrawer() {
   if (active) active.focus();
 }
 function closeDrawer() {
+  const hadFocus = $('drawer').contains(document.activeElement);
   $('drawer').hidden = true; $('scrim').hidden = true;
   $('hamburger').setAttribute('aria-expanded', 'false');
+  // Focus must never be stranded on a hidden nav item (Escape, scrim,
+  // and nav clicks all land here).
+  if (hadFocus) $('hamburger').focus();
 }
 $('hamburger').addEventListener('click', () => $('drawer').hidden ? openDrawer() : closeDrawer());
 $('drawerClose').addEventListener('click', () => { closeDrawer(); $('hamburger').focus(); });
@@ -72,7 +92,7 @@ function card(label, value, sub) {
 function visibleIfaces(s) {
   return (s.interfaces || []).filter(i => settings.showLoopback || !i.loopback);
 }
-function renderSnap(s) {
+function renderSnap(s, { record = true } = {}) {
   lastSnap = s;
   $('subtitle').textContent = `${s.hostname} · network monitor`;
   $('sourceNote').textContent = s.socketSource === 'ss' ? 'Socket data: ss + /proc' : 'Socket data: /proc';
@@ -83,7 +103,7 @@ function renderSnap(s) {
     card('Upload', fmtRate(s.txRate), 'physical interfaces'),
     card('Gateway', s.gateway ? s.gateway.gateway : '—', s.gateway ? `via ${s.gateway.iface}` : 'no default route reported'),
     card('DNS', dnsList[0] || '—', dnsList.length > 1 ? `+ ${dnsList.length - 1} more server(s)` : 'configured resolver'),
-    card('Listening ports', String((s.listening || []).length), 'TCP + UDP'),
+    card('Listening ports', String(s.listeningTotal != null ? s.listeningTotal : (s.listening || []).length), 'TCP + UDP'),
     card('Established', String(s.connections ? s.connections.established : 0), 'active connections'),
   ].join('');
   $('ifaceSummary').innerHTML = visibleIfaces(s).map(i =>
@@ -100,8 +120,10 @@ function renderSnap(s) {
     `Gateway ${gw} · DNS ${dnsList.join(', ') || 'none reported'} · ` +
     `${s.connections ? s.connections.total : 0} sockets tracked · updated ${new Date(s.at).toLocaleTimeString()}`;
   renderInterfaces(s); renderPorts(s); renderWifi(s);
-  history.push({ at: s.at, rx: s.rxRate, tx: s.txRate });
-  if (history.length > 300) history = history.slice(-300);
+  if (record) {
+    history.push({ at: s.at, rx: s.rxRate, tx: s.txRate });
+    if (history.length > 300) history = history.slice(-300);
+  }
   if (currentView === 'overview') drawChart();
 }
 /* Periodic rerenders must not destroy keyboard focus on interface cards
@@ -164,7 +186,10 @@ function renderIfaceDetail(name, keep) {
   panel.innerHTML = html;
   restoreFocus(panel, savedFocus);
   $('ifaceClose').addEventListener('click', () => {
+    const name = selectedIface;
     panel.hidden = true; selectedIface = null; delete panel.dataset.sig;
+    const card = name && document.querySelector(`[data-iface="${CSS.escape(name)}"]`);
+    if (card) card.focus({ preventScroll: true });
   });
   if (!keep) panel.scrollIntoView({ block: 'nearest' });
 }
@@ -177,8 +202,11 @@ function renderPorts(s) {
     return String(p.localPort) === q || String(p.process || '').toLowerCase().includes(q) ||
       String(p.localAddress).toLowerCase().includes(q);
   });
-  $('portCount').textContent = `${rows.length} of ${(s.listening || []).length} listening`;
-  $('portBody').innerHTML = rows.map(p => `<tr>
+  const listeningTotal = s.listeningTotal != null ? s.listeningTotal : (s.listening || []).length;
+  $('portCount').textContent = `${rows.length} of ${listeningTotal} listening` +
+    `${s.listeningTruncated ? ` (list capped at ${(s.listening || []).length})` : ''}` +
+    `${rows.length > 500 ? ' — showing first 500 matches, refine the search' : ''}`;
+  $('portBody').innerHTML = rows.slice(0, 500).map(p => `<tr>
       <td><strong>${p.localPort}</strong></td><td>${esc(p.proto.toUpperCase())}</td>
       <td class="addr">${esc(p.localAddress)}</td><td>${esc(p.exposure)}</td>
       <td>${p.process ? `${esc(p.process)}${p.pid ? ` <span class="muted">(PID ${p.pid})</span>` : ''}` : '<span class="muted">owner not visible</span>'}</td>
@@ -189,7 +217,8 @@ function renderPorts(s) {
   $('connSummary').innerHTML =
     `<p>${c.total} sockets · ${c.established} established · ${c.listening} listening` +
     `${states ? `<br><span class="muted small">${states}</span>` : ''}` +
-    `${s.establishedTruncated ? `<br><span class="muted small">Established list truncated at 512 of ${s.establishedTotal}.</span>` : ''}</p>`;
+    `${s.establishedTruncated ? `<br><span class="muted small">Established list truncated at 512 of ${s.establishedTotal}.</span>` : ''}` +
+    `${(s.established || []).length > 200 ? `<br><span class="muted small">Showing first 200 of ${(s.established || []).length} listed established connections.</span>` : ''}</p>`;
   $('connBody').innerHTML = (s.established || []).slice(0, 200).map(p => `<tr>
       <td>${esc(p.proto.toUpperCase())}</td>
       <td class="addr">${esc(p.localAddress)}:${p.localPort}</td>
@@ -272,30 +301,48 @@ $('pauseBtn').addEventListener('click', () => {
   if (!paused) refresh();
 });
 $('interval').addEventListener('change', async e => {
-  settings = await api.settingsSet({ ...settings, intervalMs: Number(e.target.value) });
-  startTimer();
+  try {
+    settings = await api.settingsSet({ ...settings, intervalMs: Number(e.target.value) });
+    startTimer();
+  } catch (err) {
+    applySettings(); // revert the selector to the value actually saved
+    toast('Could not save the refresh interval: ' + (err && err.message || err));
+  }
 });
 $('portSearch').addEventListener('input', () => { if (lastSnap) renderPorts(lastSnap); });
 $('portProto').addEventListener('change', () => { if (lastSnap) renderPorts(lastSnap); });
 $('refreshPorts').addEventListener('click', refresh);
 $('clearHistory').addEventListener('click', () => { history = []; drawChart(); toast('History cleared.'); });
+let exportBusy = false;
 async function doExport(kind) {
+  if (exportBusy) return;
+  exportBusy = true;
+  $('exportText').disabled = true; $('exportJson').disabled = true;
   try {
     const r = await api.exportReport(kind);
     if (r.ok) toast('Report saved to ' + r.filePath);
     else if (!r.canceled) toast(r.error || 'Export failed.');
   } catch (e) { toast('Export failed: ' + (e && e.message || e)); }
+  finally {
+    exportBusy = false;
+    $('exportText').disabled = false; $('exportJson').disabled = false;
+  }
 }
 $('exportText').addEventListener('click', () => doExport('text'));
 $('exportJson').addEventListener('click', () => doExport('json'));
-$('githubBtn').addEventListener('click', () => api.openGithub());
+$('githubBtn').addEventListener('click', async () => {
+  try {
+    const r = await api.openGithub();
+    if (r && !r.ok) toast('Could not open GitHub: ' + (r.error || 'unknown error'));
+  } catch (e) { toast('Could not open GitHub: ' + (e && e.message || e)); }
+});
 window.addEventListener('resize', () => { if (currentView === 'overview') drawChart(); });
 
 /* ---------- Tools ---------- */
 let jobSeq = 0;
 const newJobId = () => `job-${Date.now()}-${++jobSeq}`;
 function toolError(el, msg) { el.innerHTML = `<p class="error">${esc(msg)}</p>`; }
-let pingJob = null, traceJob = null;
+let pingJob = null, traceJob = null, dnsRunning = false;
 $('pingBtn').addEventListener('click', async () => {
   const host = $('pingHost').value, count = Number($('pingCount').value);
   const out = $('pingResult');
@@ -364,11 +411,17 @@ function applySettings() {
   document.body.classList.toggle('reduced-motion', settings.reducedMotion);
 }
 $('saveSettings').addEventListener('click', async () => {
-  settings = await api.settingsSet({ ...settings,
-    reducedMotion: $('optMotion').checked, showLoopback: $('optLoopback').checked });
-  applySettings(); startTimer();
-  if (lastSnap) renderSnap(lastSnap);
-  $('settingsMsg').textContent = 'Settings saved.';
+  $('saveSettings').disabled = true;
+  try {
+    settings = await api.settingsSet({ ...settings,
+      reducedMotion: $('optMotion').checked, showLoopback: $('optLoopback').checked });
+    applySettings(); startTimer();
+    if (lastSnap) renderSnap(lastSnap, { record: false });
+    $('settingsMsg').textContent = 'Settings saved.';
+  } catch (e) {
+    applySettings(); // revert checkboxes to the values actually saved
+    $('settingsMsg').textContent = 'Could not save settings: ' + (e && e.message || e);
+  } finally { $('saveSettings').disabled = false; }
 });
 (async () => {
   try { settings = await api.settingsGet(); } catch {}
@@ -455,7 +508,6 @@ function backLawWatch(bridge, check) {
   setInterval(tick, 600);
 }
 
-let dnsRunning = false;
 backLawWatch(window.networkForge, () => {
   const dirty = ($('optMotion') && $('optMotion').checked !== settings.reducedMotion) ||
     ($('optLoopback') && $('optLoopback').checked !== settings.showLoopback);

@@ -161,3 +161,7 @@ input[type=number]{width:84px}
    overflow-y, so nav items below the window height were unreachable
    (no scroller). Let the drawer scroll internally. */
 .drawer{overflow-y:auto}
+
+/* Self bug-hunt 2026-12-24: a long unbroken interface name in the detail
+   panel heading overflowed the minimum 380px window (docOver 371px). */
+.panel h2,.detail-head h2{overflow-wrap:anywhere;min-width:0}
