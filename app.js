@@ -14,7 +14,6 @@ const api = window.networkForge || {
   traceroute: async () => ({ ok: false, error: 'The NetworkForge bridge is unavailable.' }),
   cancel: async () => ({ ok: false }),
   exportReport: async () => ({ ok: false, error: 'The NetworkForge bridge is unavailable.' }),
-  openGithub: async () => ({ ok: false, error: 'The NetworkForge bridge is unavailable.' }),
 };
 let settings = { intervalMs: 2000, reducedMotion: false, showLoopback: false };
 let timer = null, paused = false, busy = false;
@@ -330,12 +329,6 @@ async function doExport(kind) {
 }
 $('exportText').addEventListener('click', () => doExport('text'));
 $('exportJson').addEventListener('click', () => doExport('json'));
-$('githubBtn').addEventListener('click', async () => {
-  try {
-    const r = await api.openGithub();
-    if (r && !r.ok) toast('Could not open GitHub: ' + (r.error || 'unknown error'));
-  } catch (e) { toast('Could not open GitHub: ' + (e && e.message || e)); }
-});
 window.addEventListener('resize', () => { if (currentView === 'overview') drawChart(); });
 
 /* ---------- Tools ---------- */

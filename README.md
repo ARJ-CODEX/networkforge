@@ -38,7 +38,7 @@ See `GUIDE.md` for the full user guide (also available inside the app), `docs/RU
 
 ## Pro and sponsorship
 
-A Pro tier and sponsorship path are planned architecture only in this release. There is no checkout and no wallet address. Do not send payment to any address claiming to represent NetworkForge unless A.R.J publishes it in the official repository.
+A Pro tier is planned architecture only in this release: no Pro checkout or license activation is active. You can support A.R.J voluntarily through the coffee icon in the app, which opens the official donate page: https://arj-donate.pages.dev. No feature is locked behind a donation.
 
 ## Contributors
 
@@ -47,6 +47,12 @@ Verified bug reporters may opt in to be credited by name and GitHub profile as d
 ## License
 
 Proprietary A.R.J License. See `LICENSE`. Copyright (c) A.R.J. All rights reserved.
+
+## Version 1.0.4 — A.R.J links update
+
+Three circular A.R.J link icons (GitHub, A.R.J apps home, and the coffee
+donate icon) now sit in the menu footer above © A.R.J, with no bottom
+footer bar. You can support A.R.J voluntarily through the coffee icon in the app, which opens the official donate page: https://arj-donate.pages.dev. No feature is locked behind a donation.
 
 ## Version 1.0.3 — deep hardening
 
@@ -72,7 +78,7 @@ After you confirm Exit, NetworkForge stops its own helper processes and waits
 for cleanup, so no zombie or orphaned processes are left behind. Saved
 data and settings are preserved.
 
-Download NetworkForge 1.0.3 (AppImage or .deb, Linux x86_64, unsigned) from
+Download NetworkForge 1.0.4 (AppImage or .deb, Linux x86_64, unsigned) from
 the official releases page:
 https://github.com/ARJ-CODEX/networkforge/releases — verify your download
 against the published `SHA256SUMS` before installing.

@@ -2,8 +2,8 @@
 /* NetworkForge in-app guide by A.R.J. Mirrors GUIDE.md. */
 window.NETWORKFORGE_GUIDE = [
   ['Install and start',
-   'AppImage: make the file executable (chmod +x NetworkForge-1.0.3-linux-x86_64.AppImage), then run it. ' +
-   'Debian package: sudo apt install ./NetworkForge-1.0.3-linux-amd64.deb, then launch NetworkForge from the applications menu. ' +
+   'AppImage: make the file executable (chmod +x NetworkForge-1.0.4-linux-x86_64.AppImage), then run it. ' +
+   'Debian package: sudo apt install ./NetworkForge-1.0.4-linux-amd64.deb, then launch NetworkForge from the applications menu. ' +
    'Verify downloads with sha256sum -c SHA256SUMS.txt before installing. Packages are unsigned; the checksums are the integrity check.'],
   ['Overview',
    'Download and upload rates for physical interfaces, default gateway, DNS servers, listening-port and ' +
@@ -45,8 +45,8 @@ window.NETWORKFORGE_GUIDE = [
    'the ping, DNS, and traceroute requests you start yourself. It requests no administrator rights and changes no network settings. ' +
    'On close, sampling timers stop and every child process is terminated; no zombie or orphaned processes remain.'],
   ['Pro and sponsorship',
-   'Planned architecture only in this release: no checkout, no wallet address, and no paid feature is required. ' +
-   'Official details will be published by A.R.J when available.'],
+   'A Pro tier is planned architecture only in this release: no Pro checkout or license activation is active, and no paid feature is required. ' +
+   'You can support A.R.J voluntarily through the coffee icon in the app, which opens the official donate page: https://arj-donate.pages.dev. No feature is locked behind a donation.'],
   ['Troubleshooting',
    'Speed shows “not reported”: the driver or virtual machine does not expose link speed. Owner not visible: the port belongs ' +
    'to another user. Ping refused with a socket error: restricted containers can block ICMP sockets; a normal Ubuntu desktop allows ping. ' +

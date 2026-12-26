@@ -1,3 +1,23 @@
+# NetworkForge 1.0.4
+
+A.R.J links update by A.R.J. Native Linux desktop application: AppImage and
+.deb (x64), unsigned; verify downloads against SHA256SUMS.
+
+- Three circular A.R.J link icons (GitHub, A.R.J apps home, and the
+  coffee donate icon) now sit in the menu footer above © A.R.J,
+  with no bottom footer bar. Existing settings and user data are
+  preserved.
+- You can support A.R.J voluntarily through the coffee icon in the app, which opens the official donate page: https://arj-donate.pages.dev. No feature is locked behind a donation.
+
+## Assets
+
+- `NetworkForge-1.0.4-linux-x86_64.AppImage`
+- `NetworkForge-1.0.4-linux-amd64.deb`
+- `RELEASE_NOTES.md`
+- `SHA256SUMS` — verify downloads against these checksums.
+
+---
+
 # NetworkForge 1.0.3
 
 Deep-hardening release by A.R.J (2026-12-25). Native Linux desktop
