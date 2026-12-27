@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.6
+
+- Persistent daily/monthly data usage per interface with monthly cap alerts at 80% and 100%, counted while running on the local calendar (gaps over 5 minutes re-baseline); counter resets and implausible jumps never create false usage.
+- Local network devices from the neighbour cache (no active scanning or outside lookup), Wake-on-LAN, and up to 32 saved wake devices.
+- Opt-in gateway connection-quality history (latency, jitter, loss; three small local pings a minute), 1,440-sample bounded history with chart and summaries.
+- Usage data stays in one bounded local file with atomic saves; a corrupt file is kept aside and counting restarts honestly.
+- Unsigned Linux x86_64 AppImage and .deb; verify the SHA-256 checksums.
+
+## 1.0.5
+
+- Removed the "By A.R.J" credit text from the interface. The three circular A.R.J link icons (GitHub, A.R.J apps home, and the coffee donate icon) and © A.R.J remain in the menu footer, with no bottom footer bar.
+- Existing settings and user data are preserved. You can support A.R.J voluntarily through the coffee icon in the app, which opens the official donate page: https://arj-donate.pages.dev. No feature is locked behind a donation.
+- Unsigned Linux x86_64 AppImage and .deb; verify the SHA-256 checksums.
+
 ## 1.0.4
 
 - A.R.J links update: three circular icons (GitHub, A.R.J apps home,

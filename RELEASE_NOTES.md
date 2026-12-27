@@ -1,3 +1,52 @@
+# NetworkForge 1.0.6
+
+Usage, LAN, and quality update. Native Linux desktop application:
+AppImage and .deb (x64), unsigned; verify downloads against SHA256SUMS.
+
+- Persistent daily and monthly data usage per interface, stored only
+  on this device and counted only while NetworkForge is running, on
+  the local calendar. Monthly data caps per interface with in-app
+  alerts at 80% and 100%; caps warn only and never block traffic.
+- Local network devices from the neighbour cache, with no active
+  scanning and no outside lookup, plus Wake-on-LAN for listed, saved
+  (up to 32), or typed MAC addresses.
+- Gateway connection-quality history: opt-in latency, jitter, and
+  loss sampling to the local gateway, with chart and summaries.
+  Sampling is off by default and nothing leaves the local network.
+- Existing settings and user data are preserved. You can support
+  A.R.J voluntarily through the coffee icon in the app, which opens
+  the official donate page: https://arj-donate.pages.dev. No feature
+  is locked behind a donation.
+
+## Assets
+
+- `NetworkForge-1.0.6-linux-x86_64.AppImage`
+- `NetworkForge-1.0.6-linux-amd64.deb`
+- `RELEASE_NOTES.md`
+- `SHA256SUMS` — verify downloads against these checksums.
+
+---
+
+# NetworkForge 1.0.5
+
+Credit-text update. Native Linux desktop application: AppImage and
+.deb (x64), unsigned; verify downloads against SHA256SUMS.
+
+- Removed the "By A.R.J" credit text from the interface. The three
+  circular A.R.J link icons (GitHub, A.R.J apps home, and the coffee
+  donate icon) and © A.R.J remain in the menu footer, with no bottom
+  footer bar. Existing settings and user data are preserved.
+- You can support A.R.J voluntarily through the coffee icon in the app, which opens the official donate page: https://arj-donate.pages.dev. No feature is locked behind a donation.
+
+## Assets
+
+- `NetworkForge-1.0.5-linux-x86_64.AppImage`
+- `NetworkForge-1.0.5-linux-amd64.deb`
+- `RELEASE_NOTES.md`
+- `SHA256SUMS` — verify downloads against these checksums.
+
+---
+
 # NetworkForge 1.0.4
 
 A.R.J links update by A.R.J. Native Linux desktop application: AppImage and

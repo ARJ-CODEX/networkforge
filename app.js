@@ -14,8 +14,13 @@ const api = window.networkForge || {
   traceroute: async () => ({ ok: false, error: 'The NetworkForge bridge is unavailable.' }),
   cancel: async () => ({ ok: false }),
   exportReport: async () => ({ ok: false, error: 'The NetworkForge bridge is unavailable.' }),
+  usageCap: async () => ({ ok: false, error: 'The NetworkForge bridge is unavailable.' }),
+  wakeOnLan: async () => ({ ok: false, error: 'The NetworkForge bridge is unavailable.' }),
+  wolSave: async () => ({ ok: false, error: 'The NetworkForge bridge is unavailable.' }),
+  wolRemove: async () => ({ ok: false, error: 'The NetworkForge bridge is unavailable.' }),
+  qualitySample: async () => ({ ok: false, error: 'The NetworkForge bridge is unavailable.' }),
 };
-let settings = { intervalMs: 2000, reducedMotion: false, showLoopback: false };
+let settings = { intervalMs: 2000, reducedMotion: false, showLoopback: false, qualitySampling: false };
 let timer = null, paused = false, busy = false;
 let history = [], lastSnap = null, selectedIface = null;
 let currentView = 'overview';
@@ -55,6 +60,7 @@ function showView(name, push = true) {
   $('backBtn').disabled = viewStack.length === 0;
   closeDrawer();
   if (name === 'overview') drawChart();
+  if (name === 'usage') drawQualityChart();
 }
 function openDrawer() {
   $('drawer').hidden = false; $('scrim').hidden = false;
@@ -94,12 +100,12 @@ function visibleIfaces(s) {
 function renderSnap(s, { record = true } = {}) {
   lastSnap = s;
   $('subtitle').textContent = `${s.hostname} · network monitor`;
-  $('sourceNote').textContent = s.socketSource === 'ss' ? 'Socket data: ss + /proc' : 'Socket data: /proc';
+  $('sourceNote').textContent = s.socketNote || (s.socketSource === 'ss' ? 'Socket data: ss + /proc' : 'Socket data: /proc');
   const gw = s.gateway ? `${s.gateway.gateway} via ${s.gateway.iface}` : 'none reported';
   const dnsList = (s.dns && s.dns.nameservers) || [];
   $('statCards').innerHTML = [
-    card('Download', fmtRate(s.rxRate), 'physical interfaces'),
-    card('Upload', fmtRate(s.txRate), 'physical interfaces'),
+    card('Download', fmtRate(s.rxRate), s.headlineBasis || 'physical interfaces'),
+    card('Upload', fmtRate(s.txRate), s.headlineBasis || 'physical interfaces'),
     card('Gateway', s.gateway ? s.gateway.gateway : '—', s.gateway ? `via ${s.gateway.iface}` : 'no default route reported'),
     card('DNS', dnsList[0] || '—', dnsList.length > 1 ? `+ ${dnsList.length - 1} more server(s)` : 'configured resolver'),
     card('Listening ports', String(s.listeningTotal != null ? s.listeningTotal : (s.listening || []).length), 'TCP + UDP'),
@@ -118,7 +124,7 @@ function renderSnap(s, { record = true } = {}) {
   $('sysLine').textContent =
     `Gateway ${gw} · DNS ${dnsList.join(', ') || 'none reported'} · ` +
     `${s.connections ? s.connections.total : 0} sockets tracked · updated ${new Date(s.at).toLocaleTimeString()}`;
-  renderInterfaces(s); renderPorts(s); renderWifi(s);
+  renderInterfaces(s); renderPorts(s); renderWifi(s); renderUsageLan(s);
   if (record) {
     history.push({ at: s.at, rx: s.rxRate, tx: s.txRate });
     if (history.length > 300) history = history.slice(-300);
@@ -251,6 +257,147 @@ function renderWifi(s) {
     if (fill) fill.style.width = Math.min(100, Math.max(0, Number(bar.dataset.pct) || 0)) + '%';
   });
 }
+
+let lastQualitySamples = [];
+const shownCapAlerts = new Set();
+function renderUsageLan(s) {
+  const usage = s.usage || { summary: { rows: [], recentDays: [] }, wolDevices: [],
+    quality: { samples: [], summary: { count: 0 } } };
+  for (const a of s.usageAlerts || []) {
+    const key = `${a.iface}|${a.month}|${a.level}`;
+    if (shownCapAlerts.has(key)) continue;
+    shownCapAlerts.add(key);
+    toast(`Data cap alert: ${a.iface} reached ${a.percent}% of its monthly cap ` +
+      `(${fmtBytes(a.usedBytes)} of ${fmtBytes(a.capBytes)}).`);
+  }
+  if ($('lanNote')) $('lanNote').textContent = s.lanNote || '';
+  const rows = usage.summary.rows || [];
+  $('usageBody').innerHTML = rows.map(u => `<tr>
+      <td><strong>${esc(u.iface)}</strong></td>
+      <td>${fmtBytes(u.todayTotal)}<div class="muted small">↓ ${fmtBytes(u.todayRx)} · ↑ ${fmtBytes(u.todayTx)}</div></td>
+      <td>${fmtBytes(u.monthTotal)}<div class="muted small">↓ ${fmtBytes(u.monthRx)} · ↑ ${fmtBytes(u.monthTx)}</div></td>
+      <td>${u.capBytes
+        ? `${fmtBytes(u.capBytes)} · ${u.capPercent}% <span class="bar cap-bar ${u.capPercent >= 80 ? 'hot' : ''}" data-pct="${Math.min(100, u.capPercent)}"><i></i></span>`
+        : '<span class="muted">no cap</span>'}</td></tr>`).join('')
+    || '<tr><td colspan="4" class="muted">No usage counted yet. Totals appear as traffic flows while NetworkForge is open.</td></tr>';
+  $('usageBody').querySelectorAll('.bar.cap-bar').forEach(bar => {
+    const fill = bar.querySelector('i');
+    if (fill) fill.style.width = Math.min(100, Math.max(0, Number(bar.dataset.pct) || 0)) + '%';
+  });
+  const capped = rows.filter(u => u.capBytes && u.capPercent >= 80);
+  $('usageAlerts').innerHTML = capped.map(u =>
+    `<div class="usage-alert">⚠ ${esc(u.iface)} is at ${u.capPercent}% of its monthly cap ` +
+    `(${fmtBytes(u.monthTotal)} of ${fmtBytes(u.capBytes)}).</div>`).join('') +
+    (usage.recovered ? '<div class="usage-alert">The saved usage file could not be read and was kept aside; counting restarted from zero.</div>' : '');
+  const recent = usage.summary.recentDays || [];
+  $('usageRecent').textContent = recent.length
+    ? 'Recent days (all interfaces): ' + recent.map(d => `${d.day} ${fmtBytes(d.total)}`).join(' · ')
+    : '';
+  // Cap interface choices follow live interfaces without stealing focus
+  // or resetting a choice the user is about to save.
+  const capSel = $('capIface');
+  const wanted = rows.map(u => u.iface);
+  const current = [...capSel.options].map(o => o.value);
+  if (JSON.stringify(current) !== JSON.stringify(wanted)) {
+    const keep = capSel.value;
+    capSel.innerHTML = wanted.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    if (wanted.includes(keep)) capSel.value = keep;
+  }
+  const savedFocus = document.activeElement && document.activeElement.dataset
+    ? document.activeElement.dataset.wake : null;
+  $('lanBody').innerHTML = (s.lan || []).map(d => `<tr>
+      <td class="addr">${esc(d.ip)}</td>
+      <td class="addr">${esc(d.mac || 'not reported')}${d.macKind ? `<div class="muted small">${esc(d.macKind)}</div>` : ''}</td>
+      <td>${esc(d.iface || '—')}</td><td>${esc(d.state || 'seen')}</td>
+      <td>${d.mac ? `<button class="btn ghost small" data-wake="${esc(d.mac)}">Wake</button>` : ''}</td></tr>`).join('')
+    || '<tr><td colspan="5" class="muted">No local devices in the neighbour cache yet. Devices appear after this computer talks to them; NetworkForge does not scan.</td></tr>';
+  $('wolSaved').innerHTML = (usage.wolDevices || []).map(d =>
+    `<div class="list-row"><div class="grow"><strong>${esc(d.name)}</strong>
+       <div class="muted small addr">${esc(d.mac)}</div></div>
+     <button class="btn ghost small" data-wake="${esc(d.mac)}">Wake</button>
+     <button class="btn ghost small" data-wol-remove="${esc(d.mac)}">Remove</button></div>`).join('');
+  document.querySelectorAll('[data-wake]').forEach(b =>
+    b.addEventListener('click', () => doWake(b.dataset.wake)));
+  document.querySelectorAll('[data-wol-remove]').forEach(b =>
+    b.addEventListener('click', async () => {
+      const r = await api.wolRemove(b.dataset.wolRemove);
+      $('wolMsg').textContent = r.ok ? 'Saved device removed.' : (r.error || 'Could not remove it.');
+      if (r.ok) refresh();
+    }));
+  if (savedFocus) {
+    const next = document.querySelector(`[data-wake="${CSS.escape(savedFocus)}"]`);
+    if (next && document.activeElement === document.body) next.focus({ preventScroll: true });
+  }
+  lastQualitySamples = usage.quality.samples || [];
+  const q = usage.quality.summary || { count: 0 };
+  $('qualityStats').innerHTML = q.count
+    ? `<p>${q.count} sample(s) · ${q.failures} failed · average ` +
+      `${q.avgMs == null ? 'not available' : q.avgMs + ' ms'} · 95th percentile ` +
+      `${q.p95Ms == null ? 'not available' : q.p95Ms + ' ms'} · average jitter ` +
+      `${q.avgJitterMs == null ? 'not available' : q.avgJitterMs + ' ms'} · average loss ${q.avgLossPercent}%` +
+      `${q.last ? `<br><span class="muted small">Last sample ${new Date(q.last.at).toLocaleString()} to gateway ${esc(q.last.gateway || 'not reported')}: ${q.last.ok ? q.last.avgMs + ' ms' : 'no reply'}</span>` : ''}</p>`
+    : '<p class="muted">No quality samples yet. Enable sampling or press Sample now.</p>';
+  if (currentView === 'usage') drawQualityChart();
+}
+function drawQualityChart() {
+  const canvas = $('chartQuality'); if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = 140;
+  if (!w) return;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  canvas.style.height = h + 'px';
+  const ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+  const all = lastQualitySamples;
+  const ok = all.filter(q => q.ok && q.avgMs > 0);
+  if (!all.length) {
+    ctx.fillStyle = '#b8ad97'; ctx.font = '15px system-ui';
+    ctx.fillText('Collecting gateway samples…', 14, 30);
+    $('qualityNote').textContent = '';
+    return;
+  }
+  const max = Math.max(10, ...ok.map(q => q.avgMs)) * 1.15;
+  const totalSamples = all.reduce((a, q) => a + (q.count || 1), 0);
+  const totalFailures = all.reduce((a, q) => a + (q.failures != null ? q.failures : (q.ok ? 0 : 1)), 0);
+  const padX = 10, padTop = 10, padBottom = 14;
+  const x = i => padX + i / Math.max(1, all.length - 1) * Math.max(0, w - padX * 2);
+  ctx.strokeStyle = '#e8b33c'; ctx.lineWidth = 2; ctx.beginPath();
+  let pen = false, gaps = 0;
+  all.forEach((q, i) => {
+    if (!(q.ok && q.avgMs > 0)) { pen = false; return; }
+    if (i && q.at - all[i - 1].at > 150000 * Math.max(1, q.count || 1)) { pen = false; gaps++; }
+    const y = h - padBottom - Math.min(1, q.avgMs / max) * (h - padTop - padBottom);
+    pen ? ctx.lineTo(x(i), y) : ctx.moveTo(x(i), y); pen = true;
+  });
+  ctx.stroke();
+  ctx.fillStyle = '#e8b33c';
+  all.forEach((q, i) => { // a lone/second sample must stay visible, not blank the chart
+    if (!(q.ok && q.avgMs > 0)) return;
+    const y = h - padBottom - Math.min(1, q.avgMs / max) * (h - padTop - padBottom);
+    ctx.beginPath(); ctx.arc(x(i), y, 2.5, 0, Math.PI * 2); ctx.fill();
+  });
+  ctx.strokeStyle = '#e5484d'; ctx.lineWidth = 2;
+  all.forEach((q, i) => {
+    if (!(q.failures != null ? q.failures > 0 : !(q.ok && q.avgMs > 0))) return;
+    const cx = Math.min(w - 6, Math.max(6, x(i))), cy = h - 8;
+    ctx.beginPath(); ctx.moveTo(cx - 4, cy - 4); ctx.lineTo(cx + 4, cy + 4);
+    ctx.moveTo(cx + 4, cy - 4); ctx.lineTo(cx - 4, cy + 4); ctx.stroke();
+  });
+  $('qualityNote').textContent = `peak scale ${max.toFixed(0)} ms · whole history: ${totalSamples} sample(s) ` +
+    `in ${all.length} chart point(s) · ${totalFailures} failed (red ×)${gaps ? ` · ${gaps} time gap(s)` : ''}`;
+}
+let wolRunning = false, qualityRunning = false;
+async function doWake(mac) {
+  if (wolRunning) return;
+  wolRunning = true;
+  $('wolMsg').textContent = 'Sending wake packet…';
+  try {
+    const r = await api.wakeOnLan(mac);
+    $('wolMsg').textContent = r.ok ? r.note : (r.error || 'Wake failed.');
+  } catch (e) { $('wolMsg').textContent = 'Wake failed: ' + (e && e.message || e); }
+  finally { wolRunning = false; }
+}
+
 function drawChart() {
   const canvas = $('chartNet'); if (!canvas) return;
   const dpr = window.devicePixelRatio || 1;
@@ -260,7 +407,7 @@ function drawChart() {
   canvas.style.height = h + 'px';
   const ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr);
   ctx.clearRect(0, 0, w, h);
-  if (history.length < 2) {
+  if (!history.length) {
     ctx.fillStyle = '#b8ad97'; ctx.font = '15px system-ui';
     ctx.fillText('Collecting samples…', 14, 30);
     $('chartNote').textContent = '';
@@ -270,11 +417,17 @@ function drawChart() {
   const line = (key, color) => {
     ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath();
     history.forEach((p, i) => {
-      const x = i / Math.max(1, history.length - 1) * (w - 8) + 4;
-      const y = h - 8 - Math.min(1, p[key] / max) * (h - 24);
+      const x = 10 + i / Math.max(1, history.length - 1) * Math.max(0, w - 20);
+      const y = h - 14 - Math.min(1, p[key] / max) * (h - 24);
       i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
     });
     ctx.stroke();
+    ctx.fillStyle = color;
+    history.forEach((p, i) => {
+      const x = 10 + i / Math.max(1, history.length - 1) * Math.max(0, w - 20);
+      const y = h - 14 - Math.min(1, p[key] / max) * (h - 24);
+      ctx.beginPath(); ctx.arc(x, y, 2.5, 0, Math.PI * 2); ctx.fill();
+    });
   };
   line('rx', '#e8b33c'); line('tx', '#ff4d55');
   $('chartNote').textContent = `peak scale ${fmtRate(max)} · ${history.length} samples`;
@@ -329,7 +482,64 @@ async function doExport(kind) {
 }
 $('exportText').addEventListener('click', () => doExport('text'));
 $('exportJson').addEventListener('click', () => doExport('json'));
-window.addEventListener('resize', () => { if (currentView === 'overview') drawChart(); });
+
+$('capSave').addEventListener('click', async () => {
+  const iface = $('capIface').value;
+  const gb = Number($('capGb').value);
+  if (!iface) { $('capMsg').textContent = 'No interface is available yet.'; return; }
+  if (!Number.isFinite(gb) || gb < 0 || gb > 102400) {
+    $('capMsg').textContent = 'Enter a cap between 0 and 102400 GB.'; return;
+  }
+  $('capSave').disabled = true;
+  try {
+    const r = await api.usageCap(iface, Math.round(gb * 1024 ** 3));
+    $('capMsg').textContent = r.ok
+      ? (gb === 0 ? `Cap removed for ${iface}.` : `Cap set for ${iface}: ${gb} GB per month.`)
+      : (r.error || 'Could not set the cap.');
+    if (r.ok) refresh();
+  } catch (e) { $('capMsg').textContent = 'Could not set the cap: ' + (e && e.message || e); }
+  finally { $('capSave').disabled = false; }
+});
+$('wolWake').addEventListener('click', () => doWake($('wolMac').value));
+$('wolSave').addEventListener('click', async () => {
+  try {
+    const r = await api.wolSave($('wolName').value, $('wolMac').value);
+    $('wolMsg').textContent = r.ok ? `Saved ${r.device.name}.` : (r.error || 'Could not save it.');
+    if (r.ok) refresh();
+  } catch (e) { $('wolMsg').textContent = 'Could not save it: ' + (e && e.message || e); }
+});
+async function doQualitySample(manual) {
+  if (qualityRunning) return;
+  qualityRunning = true;
+  if (manual) $('qualityMsg').textContent = 'Sampling gateway…';
+  try {
+    const r = await api.qualitySample();
+    if (manual) $('qualityMsg').textContent = r.ok
+      ? `Gateway answered in ${r.sample.avgMs} ms (jitter ${r.sample.jitterMs == null ? 'not reported' : r.sample.jitterMs + ' ms'}, loss ${r.sample.lossPercent}%).`
+      : (r.error || 'Gateway sample failed.');
+    if (r.usage && lastSnap) { lastSnap.usage = r.usage; renderUsageLan(lastSnap); }
+    refresh();
+  } catch (e) {
+    if (manual) $('qualityMsg').textContent = 'Gateway sample failed: ' + (e && e.message || e);
+  } finally { qualityRunning = false; }
+}
+$('qualityNow').addEventListener('click', () => doQualitySample(true));
+$('optQuality').addEventListener('change', async e => {
+  try {
+    settings = await api.settingsSet({ ...settings, qualitySampling: e.target.checked });
+    $('qualityMsg').textContent = settings.qualitySampling
+      ? 'Gateway sampling on: three small local pings each minute.' : 'Gateway sampling off.';
+    if (settings.qualitySampling) doQualitySample(false);
+  } catch (err) {
+    e.target.checked = settings.qualitySampling;
+    $('qualityMsg').textContent = 'Could not save that setting: ' + (err && err.message || err);
+  }
+});
+setInterval(() => {
+  if (settings.qualitySampling && !paused) doQualitySample(false);
+}, 60000);
+
+window.addEventListener('resize', () => { if (currentView === 'overview') drawChart(); if (currentView === 'usage') drawQualityChart(); });
 
 /* ---------- Tools ---------- */
 let jobSeq = 0;
@@ -401,6 +611,7 @@ function applySettings() {
   $('interval').value = String(settings.intervalMs);
   $('optMotion').checked = settings.reducedMotion;
   $('optLoopback').checked = settings.showLoopback;
+  $('optQuality').checked = !!settings.qualitySampling;
   document.body.classList.toggle('reduced-motion', settings.reducedMotion);
 }
 $('saveSettings').addEventListener('click', async () => {
@@ -503,8 +714,10 @@ function backLawWatch(bridge, check) {
 
 backLawWatch(window.networkForge, () => {
   const dirty = ($('optMotion') && $('optMotion').checked !== settings.reducedMotion) ||
-    ($('optLoopback') && $('optLoopback').checked !== settings.showLoopback);
-  const running = !!(pingJob || traceJob || dnsRunning);
+    ($('optLoopback') && $('optLoopback').checked !== settings.showLoopback) ||
+    ($('wolMac') && $('wolMac').value.trim() !== '') ||
+    ($('wolName') && $('wolName').value.trim() !== '');
+  const running = !!(pingJob || traceJob || dnsRunning || wolRunning || qualityRunning);
   return {
     dirty: !!dirty,
     running,

@@ -12,7 +12,7 @@
   <button id="hamburger" class="icon-btn" aria-label="Open navigation menu" aria-expanded="false" aria-controls="drawer">☰</button>
   <button id="backBtn" class="btn ghost small" aria-label="Go back to the previous view" disabled>← Back</button>
   <img src="icon-192.png" alt="" class="logo">
-  <div class="titles"><h1>NetworkForge</h1><p id="subtitle">Ubuntu network monitor by A.R.J</p></div>
+  <div class="titles"><h1>NetworkForge</h1><p id="subtitle">Ubuntu network monitor</p></div>
   <div class="top-actions">
     <label class="sr" for="interval">Refresh interval</label>
     <select id="interval" aria-label="Refresh interval">
@@ -31,6 +31,7 @@
   <button class="nav-item" data-view="interfaces">Interfaces</button>
   <button class="nav-item" data-view="ports">Ports &amp; Connections</button>
   <button class="nav-item" data-view="wifi">Wi-Fi</button>
+  <button class="nav-item" data-view="usage">Usage &amp; LAN</button>
   <button class="nav-item" data-view="tools">Tools</button>
   <button class="nav-item" data-view="guide">Guide</button>
   <button class="nav-item" data-view="settings">Settings</button>
@@ -100,6 +101,66 @@
     <div class="panel"><h2>Wi-Fi</h2><div id="wifiBody"><p class="muted">Loading…</p></div></div>
   </section>
 
+
+  <section id="view-usage" class="view" hidden>
+    <div class="panel"><h2>Data usage &amp; monthly caps</h2>
+      <p class="muted small">Daily and monthly totals per interface, stored only on this device.
+        Counting happens only while NetworkForge is running, on your local calendar, so metered
+        plans can be watched without an account or any outside service. Traffic while the app is
+        closed is not guessed or back-filled; gaps over 5 minutes re-baseline.</p>
+      <div id="usageAlerts" role="status"></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Interface</th><th>Today</th><th>This month</th><th>Monthly cap</th></tr></thead>
+        <tbody id="usageBody"><tr><td colspan="4" class="muted">Loading…</td></tr></tbody>
+      </table></div>
+      <div class="row-gap wrap">
+        <label class="sr" for="capIface">Cap interface</label>
+        <select id="capIface" aria-label="Cap interface"></select>
+        <label>Cap (GB/month, 0 = off)
+          <input id="capGb" type="number" min="0" max="102400" step="0.1" value="0" aria-label="Monthly cap in gigabytes"></label>
+        <button class="btn primary" id="capSave">Set cap</button>
+        <span id="capMsg" role="status"></span>
+      </div>
+      <p class="muted small">Alerts appear here and as a notification inside the app at 80% and
+        100% of a cap, once per level per month. Caps never block traffic; they only warn you.</p>
+      <div id="usageRecent" class="muted small"></div>
+    </div>
+    <div class="panel"><h2>Local network devices &amp; Wake-on-LAN</h2>
+      <p class="muted small">Devices come from this computer's neighbour cache only: no active
+        scanning and nothing is sent to discover them, so a device that has not talked to this
+        computer recently may not appear. Wake sends one magic packet on your local network;
+        the target must have Wake-on-LAN enabled, and sending cannot confirm it woke up.</p>
+      <p class="muted small" id="lanNote" role="status"></p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Address</th><th>MAC</th><th>Via</th><th>State</th><th></th></tr></thead>
+        <tbody id="lanBody"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
+      </table></div>
+      <div class="row-gap wrap">
+        <input id="wolName" type="text" placeholder="Saved device name (optional)" aria-label="Saved device name" autocomplete="off">
+        <input id="wolMac" type="text" placeholder="MAC aa:bb:cc:dd:ee:ff" aria-label="MAC address to wake" autocomplete="off" spellcheck="false">
+        <button class="btn primary" id="wolWake">Wake</button>
+        <button class="btn ghost" id="wolSave">Save device</button>
+        <span id="wolMsg" role="status"></span>
+      </div>
+      <div id="wolSaved"></div>
+    </div>
+    <div class="panel"><h2>Gateway connection quality</h2>
+      <p class="muted small">Latency, jitter, and loss to your default gateway over time.
+        Sampling is off unless you enable it: when on, three small pings go to the local
+        gateway once a minute while the app is open and not paused. Nothing leaves your
+        local network for this.</p>
+      <div class="row-gap wrap">
+        <label class="check"><input type="checkbox" id="optQuality"> Sample gateway quality every minute</label>
+        <button class="btn ghost" id="qualityNow">Sample now</button>
+        <span id="qualityMsg" role="status"></span>
+      </div>
+      <div id="qualityStats"><p class="muted">No quality samples yet.</p></div>
+      <canvas id="chartQuality" height="140" aria-label="Gateway latency history chart" role="img"></canvas>
+      <p class="legend"><span class="sw gold"></span>Gateway latency (ms)
+        <span class="muted" id="qualityNote"></span></p>
+    </div>
+  </section>
+
   <section id="view-tools" class="view" hidden>
     <div class="panel"><h2>Ping</h2>
       <p class="muted small">Sends ICMP echo requests to a host you choose. Nothing is sent until you press Ping.</p>
@@ -147,7 +208,8 @@
       <label class="check block"><input type="checkbox" id="optMotion"> Reduce motion</label>
       <label class="check block"><input type="checkbox" id="optLoopback"> Show loopback interface in lists</label>
       <p class="muted small">Settings are stored only on this device. NetworkForge sends no data
-        over the network except the ping, DNS, and traceroute requests you start yourself in Tools.</p>
+        over the network except the ping, DNS, and traceroute requests you start yourself in Tools,
+        Wake-on-LAN packets you send, and gateway quality pings if you enable that sampling.</p>
       <button class="btn primary" id="saveSettings">Save settings</button>
       <span id="settingsMsg" role="status"></span></div>
   </section>

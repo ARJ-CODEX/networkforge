@@ -35,7 +35,7 @@ app.whenReady().then(async () => {
   check('chart canvas painted', await js(`document.querySelector('#chartNet').width > 0`));
 
   const sizes = [[1180, 840], [860, 900], [700, 900], [420, 850], [360, 740]];
-  const views = ['overview', 'interfaces', 'ports', 'wifi', 'tools', 'guide', 'settings', 'pro'];
+  const views = ['overview', 'interfaces', 'usage', 'ports', 'wifi', 'tools', 'guide', 'settings', 'pro'];
   for (const [w, h] of sizes) {
     win.setSize(w, h);
     await sleep(220);
@@ -87,6 +87,28 @@ app.whenReady().then(async () => {
   await sleep(200);
   check('protocol filter filters', await js(`document.querySelectorAll('#portBody tr').length === 1`));
   await js(`const p2=document.querySelector('#portProto'); p2.value='all'; p2.dispatchEvent(new Event('change',{bubbles:true}))`);
+
+  // Usage & LAN view: usage table, cap alert, LAN, Wake, quality chart.
+  await js(`document.querySelector('[data-view="usage"]').click()`);
+  await sleep(300);
+  check('usage view renders usage, cap alert and recent days', await js(
+    `!document.querySelector('#view-usage').hidden &&
+     document.querySelector('#usageBody').innerText.includes('wlan0') &&
+     document.querySelector('#usageAlerts').innerText.includes('93%') &&
+     document.querySelector('#usageRecent').innerText.includes('Recent days')`));
+  check('LAN view renders devices, saved wake and Wake buttons', await js(
+    `document.querySelector('#lanBody').innerText.includes('192.168.1.1') &&
+     document.querySelectorAll('[data-wake]').length >= 2 &&
+     document.querySelector('#wolSaved').innerText.includes('aa:bb:cc:dd:ee:ff')`));
+  check('quality chart and stats render whole-history note', await js(
+    `document.querySelector('#chartQuality').width > 0 &&
+     document.querySelector('#qualityStats').innerText.includes('1234 sample') &&
+     document.querySelector('#qualityNote').innerText.includes('whole history')`));
+  await js(`document.querySelector('#qualityNow').click()`);
+  await sleep(300);
+  check('Sample now renders result and keeps history visible', await js(
+    `document.querySelector('#qualityMsg').innerText.includes('Gateway answered') &&
+     document.querySelector('#qualityNote').innerText.includes('whole history')`));
 
   // Wi-Fi view.
   await js(`document.querySelector('[data-view="wifi"]').click()`);

@@ -2,7 +2,7 @@
 
 FORGE brand. Owner and author: A.R.J. Official GitHub: https://github.com/ARJ-CODEX — repository: https://github.com/ARJ-CODEX/networkforge
 
-NetworkForge is a native Ubuntu/Linux network monitor and toolset by A.R.J, published under the FORGE brand.
+NetworkForge is a native Ubuntu/Linux network monitor and toolset, published under the FORGE brand.
 
 It shows every network interface with IPv4/IPv6 addresses, MAC address, state, MTU, and link speed when the hardware reports it; live download and upload rates with a history chart; the default gateway and configured DNS servers; listening TCP/UDP ports with the owning process where visible; an active-connections summary; Wi-Fi details when wireless hardware is present; and validated ping, DNS lookup, and traceroute tools with cancellation.
 
@@ -19,18 +19,21 @@ Verify downloads against `SHA256SUMS.txt` in the release folder: `sha256sum -c S
 
 - Overview cards, traffic history chart (300 samples), text/JSON report export
 - Interfaces: addresses with prefix lengths, rates, totals, packets, errors, dropped packets, detail panel
+- Persistent daily/monthly data usage per interface (local calendar, counted only while running) with monthly cap alerts at 80% and 100% — free, on-device, no account or cloud
+- Local network devices from the neighbour cache (no active scanning, no outside lookup) with Wake-on-LAN and up to 32 saved wake devices
+- Gateway connection-quality history: opt-in latency/jitter/loss sampling (three small local pings a minute), 1,440-sample history, whole-history bucketed chart (at most 240 points) and summaries
 - Listening ports: search, TCP/UDP filter, reachability label, owning process for your own processes
 - Active connections summarised by state and protocol, established connections listed
 - Wi-Fi networks with signal, security, and frequency when hardware and tools are available; honest message otherwise
 - Tools: ping (1–20 packets, cancellable), DNS lookup (A, AAAA, CNAME, MX, TXT, NS), traceroute/tracepath (cancellable, graceful message when neither is installed)
 - Public IP lookup deliberately omitted: it would require contacting an outside service
 - Hamburger navigation with Back and Close, keyboard access, visible focus, reduced-motion support, readable type
-- No telemetry and no background network traffic; settings stored locally only
+- No telemetry, no account, and no background network traffic unless you enable gateway sampling; settings and usage stored locally only, lightweight enough for low-end machines
 - No administrator rights requested, no network settings changed, no orphaned timers or helper processes on close
 
 ## How it reads the system
 
-Standard Linux files (`/proc/net/dev`, `/proc/net/route`, `/proc/net/{tcp,tcp6,udp,udp6}`, `/sys/class/net`, `/etc/resolv.conf`) plus fixed system commands (`ss`, `ping`, `traceroute`/`tracepath`, `nmcli`, `iw`) run with validated argument arrays and no shell. Host input for the tools is validated strictly, so shell characters and option-like input are rejected before anything runs. The renderer is sandboxed with context isolation, no Node integration, a narrow IPC bridge, and `connect-src 'none'`.
+Standard Linux files (`/proc/net/dev`, `/proc/net/route`, `/proc/net/{tcp,tcp6,udp,udp6}`, `/sys/class/net`, `/etc/resolv.conf`) plus fixed system commands (`ss`, `ip`, `ping`, `traceroute`/`tracepath`, `nmcli`, `iw`) run with validated argument arrays and no shell. Host input for the tools is validated strictly, so shell characters and option-like input are rejected before anything runs. The renderer is sandboxed with context isolation, no Node integration, a narrow IPC bridge, and `connect-src 'none'`.
 
 ## Documentation
 
@@ -47,6 +50,21 @@ Verified bug reporters may opt in to be credited by name and GitHub profile as d
 ## License
 
 Proprietary A.R.J License. See `LICENSE`. Copyright (c) A.R.J. All rights reserved.
+
+## Version 1.0.6 — usage, LAN, and quality update
+
+Persistent daily/monthly data usage per interface with monthly cap
+alerts, local-network devices from the neighbour cache with
+Wake-on-LAN and saved wake devices, and opt-in gateway
+connection-quality history — all free, on-device, and offline-first,
+with no account, cloud, or active scanning. Existing settings and
+user data are preserved. You can support A.R.J voluntarily through
+the coffee icon in the app, which opens the official donate page:
+https://arj-donate.pages.dev. No feature is locked behind a donation.
+
+## Version 1.0.5 — credit-text update
+
+Removed the "By A.R.J" credit text from the interface. The three circular A.R.J link icons (GitHub, A.R.J apps home, and the coffee donate icon) and © A.R.J remain in the menu footer, with no bottom footer bar. Existing settings and user data are preserved. You can support A.R.J voluntarily through the coffee icon in the app, which opens the official donate page: https://arj-donate.pages.dev. No feature is locked behind a donation.
 
 ## Version 1.0.4 — A.R.J links update
 
@@ -78,7 +96,7 @@ After you confirm Exit, NetworkForge stops its own helper processes and waits
 for cleanup, so no zombie or orphaned processes are left behind. Saved
 data and settings are preserved.
 
-Download NetworkForge 1.0.4 (AppImage or .deb, Linux x86_64, unsigned) from
+Download NetworkForge 1.0.6 (AppImage or .deb, Linux x86_64, unsigned) from
 the official releases page:
 https://github.com/ARJ-CODEX/networkforge/releases — verify your download
 against the published `SHA256SUMS` before installing.

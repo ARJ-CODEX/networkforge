@@ -206,11 +206,11 @@ test('shapeDnsRecords', () => {
   assert.deepEqual(core.shapeDnsRecords('NS', ['ns1.example.com']).records, ['ns1.example.com']);
 });
 test('settings validation', () => {
-  assert.deepEqual(core.validateSettings(null), { intervalMs: 2000, reducedMotion: false, showLoopback: false });
+  assert.deepEqual(core.validateSettings(null), { intervalMs: 2000, reducedMotion: false, showLoopback: false, qualitySampling: false });
   assert.deepEqual(core.validateSettings({ intervalMs: 1234, reducedMotion: 'yes', showLoopback: 1 }),
-    { intervalMs: 2000, reducedMotion: false, showLoopback: false });
+    { intervalMs: 2000, reducedMotion: false, showLoopback: false, qualitySampling: false });
   assert.deepEqual(core.validateSettings({ intervalMs: 5000, reducedMotion: true, showLoopback: true }),
-    { intervalMs: 5000, reducedMotion: true, showLoopback: true });
+    { intervalMs: 5000, reducedMotion: true, showLoopback: true, qualitySampling: false });
 });
 test('formatting', () => {
   assert.equal(core.formatBytes(0), '0 B'); assert.equal(core.formatBytes(1536), '1.5 KB');

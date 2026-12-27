@@ -11,5 +11,10 @@ contextBridge.exposeInMainWorld('networkForge', {
   traceroute: (host, jobId) => ipcRenderer.invoke('nf:traceroute', { host, jobId }),
   cancel: jobId => ipcRenderer.invoke('nf:cancel', { jobId }),
   exportReport: kind => ipcRenderer.invoke('nf:export', { kind }),
+  usageCap: (iface, monthlyBytes) => ipcRenderer.invoke('nf:usage-cap', { iface, monthlyBytes }),
+  wakeOnLan: mac => ipcRenderer.invoke('nf:wol', { mac }),
+  wolSave: (name, mac) => ipcRenderer.invoke('nf:wol-save', { name, mac }),
+  wolRemove: mac => ipcRenderer.invoke('nf:wol-remove', { mac }),
+  qualitySample: () => ipcRenderer.invoke('nf:quality-sample'),
   openGithub: () => ipcRenderer.invoke('nf:open-github'),
 });

@@ -2,8 +2,8 @@
 /* NetworkForge in-app guide by A.R.J. Mirrors GUIDE.md. */
 window.NETWORKFORGE_GUIDE = [
   ['Install and start',
-   'AppImage: make the file executable (chmod +x NetworkForge-1.0.4-linux-x86_64.AppImage), then run it. ' +
-   'Debian package: sudo apt install ./NetworkForge-1.0.4-linux-amd64.deb, then launch NetworkForge from the applications menu. ' +
+   'AppImage: make the file executable (chmod +x NetworkForge-1.0.6-linux-x86_64.AppImage), then run it. ' +
+   'Debian package: sudo apt install ./NetworkForge-1.0.6-linux-amd64.deb, then launch NetworkForge from the applications menu. ' +
    'Verify downloads with sha256sum -c SHA256SUMS.txt before installing. Packages are unsigned; the checksums are the integrity check.'],
   ['Overview',
    'Download and upload rates for physical interfaces, default gateway, DNS servers, listening-port and ' +
@@ -13,15 +13,28 @@ window.NETWORKFORGE_GUIDE = [
    'Every interface with its state, MAC address, MTU, link speed when the hardware reports it, IPv4 and IPv6 ' +
    'addresses with prefix lengths, current rates, totals since boot, packets, errors, and dropped packets. ' +
    'Select an interface for its detail panel, and close it with the Close button. Loopback is hidden from lists ' +
-   'unless you enable it in Settings, and loopback traffic never counts toward headline rates. Counter resets are reported as 0 rather than a false spike.'],
+   'unless you enable it in Settings, and loopback and virtual-interface traffic (container bridges, VM bridges, VPN tunnels) never counts toward headline rates or usage totals, so each byte is counted once on Docker and virtual-machine hosts; virtual interfaces still appear in the list with their own rates. Counter resets are reported as 0 rather than a false spike.'],
+  ['Usage and LAN',
+   'Daily and monthly data usage per interface is stored only on this device and counted only while NetworkForge ' +
+   'is running, on your local calendar; traffic while the app is closed is not guessed. Set a monthly cap per ' +
+   'interface (0 is off) and get in-app alerts at 80% and 100%, once per level per month; caps never block traffic. ' +
+   'Local devices come from the neighbour cache only, with no active scanning and no outside service, so a device ' +
+   'that has not talked to this computer recently may not appear. Wake sends one Wake-on-LAN magic packet to a ' +
+   'listed, saved (up to 32), or typed MAC address; the target must have Wake-on-LAN enabled and a sent packet ' +
+   'cannot confirm it woke up. Gateway quality records latency, jitter, and loss to the default gateway: sampling ' +
+   'is off by default, and when enabled three small pings go to the local gateway once a minute while the app is ' +
+   'open and not paused. The most recent 1,440 samples are kept with average, 95th-percentile, jitter, and loss ' +
+   'summaries; the chart buckets the whole kept history into at most 240 points, preserving peaks and failure ' +
+   'marks. Missing gateway, missing ping, or no answer is reported plainly, never as 0 ms.'],
   ['Ports and connections',
    'Listening TCP and UDP ports with the address they bind, whether they are reachable from this device only, ' +
    'all interfaces, or a specific interface, and the owning process when it belongs to you. Ports owned by other ' +
    'users show “owner not visible” because NetworkForge never requests administrator rights. Search by port, process, ' +
    'or address, and filter by protocol. Active connections are summarised by state and protocol, with established connections listed.'],
   ['Wi-Fi',
-   'When wireless hardware is present, NetworkForge lists nearby networks with signal strength, security, and ' +
-   'frequency, and marks the connected network. When no wireless interface exists, or neither nmcli nor iw is ' +
+   'When wireless hardware is present, NetworkForge lists nearby networks from the NetworkManager cache with signal ' +
+   'strength, security, and frequency, and marks the connected network. It never requests a Wi-Fi rescan and ' +
+   'refreshes this cached view at most every 30 seconds. When no wireless interface exists, or neither nmcli nor iw is ' +
    'installed, the view says so plainly instead of showing empty data.'],
   ['Tools: ping',
    'Enter a hostname or IP address and a count from 1 to 20, then press Ping. Replies, packet loss, and round-trip ' +
@@ -36,13 +49,15 @@ window.NETWORKFORGE_GUIDE = [
   ['Public IP address',
    'NetworkForge deliberately does not look up your public IP address, because that would require contacting an outside service.'],
   ['Settings and accessibility',
-   'Refresh interval, reduced motion, and loopback visibility are saved on this device only. Navigation is via the ' +
+   'Refresh interval, reduced motion, loopback visibility, and gateway-quality sampling are saved on this device only. Navigation is via the ' +
    'hamburger menu, with a Back button for the previous view and a Close button in the menu. All controls are keyboard ' +
    'reachable with visible focus, type is sized for readability, and the system reduced-motion preference is respected.'],
   ['Data safety',
    'NetworkForge reads standard Linux system files (/proc, /sys, /etc/resolv.conf) and runs only fixed system commands ' +
-   '(ss, ping, traceroute/tracepath, nmcli, iw) with validated arguments and no shell. It sends no network traffic except ' +
-   'the ping, DNS, and traceroute requests you start yourself. It requests no administrator rights and changes no network settings. ' +
+   '(ss, ip, ping, traceroute/tracepath, nmcli, iw) with validated arguments and no shell. It sends no network traffic except ' +
+   'the ping, DNS, and traceroute requests you start yourself, Wake-on-LAN packets you send, and gateway quality ' +
+   'pings if you enable that sampling. Usage, caps, saved wake devices, and quality history stay in one bounded ' +
+   'local file; a corrupt file is kept aside and counting restarts honestly from zero. It requests no administrator rights and changes no network settings. ' +
    'On close, sampling timers stop and every child process is terminated; no zombie or orphaned processes remain.'],
   ['Pro and sponsorship',
    'A Pro tier is planned architecture only in this release: no Pro checkout or license activation is active, and no paid feature is required. ' +

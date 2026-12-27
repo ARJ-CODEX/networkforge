@@ -8,6 +8,7 @@ const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
 const dns = require('dns');
+const dgram = require('dgram');
 const { spawn } = require('child_process');
 const core = require('./core');
 const { killChildTree, watchChildExit } = require('./back-law');
@@ -37,7 +38,8 @@ function run(cmd, args, { timeoutMs = 15000, jobId = null } = {}) {
   return new Promise(resolve => {
     let out = '', err = '', done = false, child = null, timedOut = false, cancelled = false;
     try {
-      child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], shell: false, detached: true });
+      child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], shell: false, detached: true,
+        env: { ...process.env, LC_ALL: 'C', LANG: 'C' } }); // stable tool output in any locale
     } catch (e) { return resolve({ code: -1, out, err: String(e && e.message || e), timedOut, cancelled }); }
     children.add(child);
     if (jobId) jobs.set(jobId, { child, markCancelled: () => { cancelled = true; } });
@@ -132,8 +134,10 @@ async function listInterfaces() {
       readText(`${base}/address`), readText(`${base}/operstate`), readText(`${base}/mtu`),
       readText(`${base}/speed`), readText(`${base}/carrier`), readText(`${base}/duplex`),
       readText(`${base}/type`)]);
-    let wireless = false;
+    let wireless = false, hasDevice = false;
     try { wireless = fs.existsSync(`${base}/wireless`) || fs.existsSync(`${base}/phy80211`); } catch {}
+    try { hasDevice = fs.existsSync(`${base}/device`); } catch {}
+    const kind = core.classifyInterface(name, { wireless, hasDevice });
     const c = byName.get(name) || { rxBytes: 0, txBytes: 0, rxRate: 0, txRate: 0,
       rxPackets: 0, txPackets: 0, rxErrors: 0, txErrors: 0, rxDropped: 0, txDropped: 0 };
     const addresses = (addrs[name] || []).slice(0, 16).map(a => ({
@@ -143,7 +147,8 @@ async function listInterfaces() {
       state: core.cleanText(state, 24) || 'unknown',
       mtu: Number(mtu) || null, speedMbps: Number(speed) > 0 ? Number(speed) : null,
       carrier: carrier.trim() === '1', duplex: core.cleanText(duplex, 16) || null,
-      type: Number(type) || null, wireless, loopback: name === 'lo',
+      type: Number(type) || null, wireless, loopback: name === 'lo', kind,
+      virtual: kind === 'virtual', physical: kind === 'physical',
       addresses, ...c });
   }
   rows.sort((a, b) => Number(a.loopback) - Number(b.loopback) || a.name.localeCompare(b.name));
@@ -204,13 +209,17 @@ async function inodeOwnersOnce() {
 async function socketTables() {
   // Primary: ss (fixed arguments). Fallback: /proc/net tables.
   const ssPath = which(['/usr/bin/ss', '/bin/ss']);
-  let rows = [], source = 'proc';
+  let rows = [], source = 'proc', note = '';
   if (ssPath) {
     // One combined invocation: with a single protocol ss omits the Netid
     // column, which the parser (and protocol labelling) relies on.
     const r = await run(ssPath, ['-tuanpH'], { timeoutMs: 8000 });
-    const parsed = core.parseSs(r.out);
-    if (parsed.length || r.code === 0) { rows = parsed; source = 'ss'; }
+    // Partial output from a timed-out ss under-reports sockets; only a
+    // clean, in-time exit is complete. Otherwise fall back to /proc.
+    if (core.acceptSsResult(r)) { rows = core.parseSs(r.out); source = 'ss'; }
+    else note = r.timedOut
+      ? 'ss timed out, so socket data comes from /proc instead of partial ss output.'
+      : 'ss did not complete, so socket data comes from /proc.';
   }
   if (source === 'proc') {
     const [tcp, tcp6, udp, udp6] = await Promise.all([
@@ -250,7 +259,7 @@ async function socketTables() {
   for (const r of rows) { delete r.inode; r.exposure = core.exposureLabel(r.localAddress); }
   const listeningAll = core.sortPorts(rows.filter(core.isListening));
   const establishedAll = rows.filter(r => r.state === 'ESTABLISHED' || r.state === 'ESTAB');
-  return { source, rows: rows.slice(0, 8192), rowsTruncated: rows.length > 8192,
+  return { source, note, rows: rows.slice(0, 8192), rowsTruncated: rows.length > 8192,
     listening: listeningAll.slice(0, LISTENING_CAP),
     listeningTotal: listeningAll.length,
     listeningTruncated: listeningAll.length > LISTENING_CAP,
@@ -261,7 +270,19 @@ async function socketTables() {
 }
 
 /* ---------- Wi-Fi ---------- */
-async function wifiInfo(interfaces) {
+const WIFI_CACHE_MS = 30000;
+let wifiCache = { at: 0, key: '', result: null };
+let wifiInFlight = null;
+function wifiInfo(interfaces) {
+  const key = (interfaces || []).filter(i => i.wireless).map(i => i.name).sort().join(',');
+  if (wifiCache.result && wifiCache.key === key && Date.now() - wifiCache.at < WIFI_CACHE_MS)
+    return Promise.resolve(wifiCache.result);
+  if (!wifiInFlight) wifiInFlight = wifiInfoOnce(interfaces).then(result => {
+    wifiCache = { at: Date.now(), key, result }; return result;
+  }).finally(() => { wifiInFlight = null; });
+  return wifiInFlight;
+}
+async function wifiInfoOnce(interfaces) {
   const wirelessIfaces = (interfaces || []).filter(i => i.wireless).map(i => i.name);
   if (!wirelessIfaces.length) {
     return { available: false, interfaces: [], networks: [], connectedSsid: null,
@@ -270,7 +291,7 @@ async function wifiInfo(interfaces) {
   let networks = [], link = null, note = '';
   const nmcli = which(['/usr/bin/nmcli', '/bin/nmcli']);
   if (nmcli) {
-    const r = await run(nmcli, ['-t', '-f', 'IN-USE,SSID,SIGNAL,SECURITY,FREQ', 'dev', 'wifi', 'list'],
+    const r = await run(nmcli, ['-t', '-f', 'IN-USE,SSID,SIGNAL,SECURITY,FREQ', 'dev', 'wifi', 'list', '--rescan', 'no'],
       { timeoutMs: 12000 });
     if (r.code === 0) networks = core.parseNmcliWifi(r.out);
     else note = 'NetworkManager did not return a Wi-Fi list.';
@@ -281,9 +302,122 @@ async function wifiInfo(interfaces) {
     if (r.code === 0) link = core.parseIwLink(r.out);
   }
   if (!nmcli && !iw) note = 'Wireless hardware is present, but neither nmcli nor iw is installed, so network details cannot be read.';
+  else if (!nmcli && iw) note = 'The nearby-network list needs nmcli; iw only reports the current link, so no nearby list is shown.';
   const connected = networks.find(n => n.connected);
   return { available: true, interfaces: wirelessIfaces, networks, link,
     connectedSsid: (connected && connected.ssid) || (link && link.ssid) || null, note };
+}
+
+
+/* ---------- LAN discovery (neighbour cache only) and Wake-on-LAN ---------- */
+let lanCache = { at: 0, result: { rows: [], note: '' } };
+let lanInFlight = null;
+function lanDevices() {
+  if (!lanInFlight) lanInFlight = lanDevicesOnce().finally(() => { lanInFlight = null; });
+  return lanInFlight;
+}
+async function lanDevicesOnce() {
+  // Cached 15s: neighbour state changes slowly and low-end machines
+  // should not spawn a helper on every 1-2s snapshot.
+  if (lanCache.at && Date.now() - lanCache.at < 15000) return lanCache.result;
+  const arp = core.parseArp(await readText('/proc/net/arp', 1048576));
+  let neigh = [];
+  let note = 'Devices are read from the neighbour cache only, without active scanning, so a device that has not talked to this computer recently may not appear; the list may be incomplete.';
+  const ip = which(['/usr/sbin/ip', '/usr/bin/ip', '/sbin/ip', '/bin/ip']);
+  if (!ip) note = 'The ip tool is not installed, so only the ARP cache is shown. ' + note;
+  else {
+    const r = await run(ip, ['neigh', 'show'], { timeoutMs: 5000 });
+    if (r.code === 0) neigh = core.parseIpNeigh(r.out);
+    else note = 'The neighbour table could not be read, so only the ARP cache is shown. ' + note;
+  }
+  const result = { rows: core.mergeLan(arp, neigh), note };
+  lanCache = { at: Date.now(), result };
+  return result;
+}
+function subnetBroadcasts() {
+  const out = new Set(['255.255.255.255']);
+  for (const addrs of Object.values(os.networkInterfaces())) {
+    for (const a of addrs || []) {
+      if (a.family !== 'IPv4' || a.internal || !core.isIPv4(a.address) || !core.isIPv4(a.netmask)) continue;
+      const ipParts = a.address.split('.').map(Number);
+      const maskParts = a.netmask.split('.').map(Number);
+      out.add(ipParts.map((v, i) => v | (~maskParts[i] & 255)).join('.'));
+    }
+  }
+  return [...out].slice(0, 16);
+}
+/* Sends one magic packet per broadcast address. Success means the
+   packets left this device; it cannot confirm the target woke up. */
+function wakeOnLan(input) {
+  const v = core.validateMac(input && input.mac);
+  if (!v.ok) return Promise.resolve({ ok: false, error: v.error });
+  const packet = Buffer.from(core.magicPacket(v.mac));
+  const targets = subnetBroadcasts();
+  return new Promise(resolve => {
+    const socket = dgram.createSocket('udp4');
+    let settled = false, errors = 0; const sentTo = [];
+    const finish = () => {
+      if (settled) return; settled = true;
+      clearTimeout(timer);
+      try { socket.close(); } catch {}
+      if (sentTo.length > 0) resolve({ ok: true, mac: v.mac, sentTo,
+        note: 'Wake packet sent. NetworkForge cannot confirm the device woke up; check the device itself.' });
+      else resolve({ ok: false, error: 'The wake packet could not be sent on this network.' });
+    };
+    const timer = setTimeout(finish, 3000);
+    socket.on('error', () => { errors++; finish(); });
+    try {
+      socket.bind(() => {
+        try { socket.setBroadcast(true); } catch {}
+        let pending = targets.length;
+        for (const target of targets) {
+          socket.send(packet, 9, target, err => {
+            if (err) errors++; else sentTo.push(target);
+            if (--pending === 0) finish();
+          });
+        }
+        if (!targets.length) finish();
+      });
+    } catch { finish(); }
+  });
+}
+/* ---------- Gateway connection-quality sample (opt-in / manual) ---------- */
+let qualityInFlight = null;
+function qualitySample(gateway) {
+  if (!qualityInFlight) {
+    qualityInFlight = qualitySampleOnce(gateway).finally(() => { qualityInFlight = null; });
+  }
+  return qualityInFlight;
+}
+async function qualitySampleOnce(gateway) {
+  const at = Date.now();
+  if (!core.isIPv4(gateway) && !core.isIPv6(gateway)) {
+    return { ok: false, unavailable: true,
+      error: 'No default gateway is reported, so gateway quality cannot be sampled.',
+      sample: { at, gateway: '', ok: false, avgMs: null, jitterMs: null, lossPercent: 100 } };
+  }
+  const ping = which(['/usr/bin/ping', '/bin/ping']);
+  if (!ping) {
+    return { ok: false, unavailable: true,
+      error: 'The ping program is not installed on this device, so gateway quality cannot be sampled.',
+      sample: { at, gateway, ok: false, avgMs: null, jitterMs: null, lossPercent: 100 } };
+  }
+  // Three small ICMP echoes to the local gateway only: negligible on
+  // metered links, and only when the user enabled sampling or asked.
+  const r = await run(ping, ['-n', '-c', '3', '-W', '2', gateway], { timeoutMs: 12000 });
+  const parsed = core.parsePingOutput(r.out);
+  const ok = parsed.replies > 0 && parsed.avgMs > 0;
+  const sample = { at, gateway, ok,
+    avgMs: ok ? parsed.avgMs : null,
+    jitterMs: ok ? parsed.jitterMs : null,
+    lossPercent: parsed.lossPercent == null ? 100 : parsed.lossPercent };
+  if (!ok) {
+    const hint = /Operation not permitted|socket/i.test(r.err)
+      ? 'The system refused to open an ICMP socket, so gateway quality cannot be sampled here.'
+      : 'The gateway did not answer the quality sample.';
+    return { ok: false, error: hint, sample };
+  }
+  return { ok: true, sample };
 }
 
 /* ---------- Snapshot and report ---------- */
@@ -295,21 +429,20 @@ function snapshot() {
   return snapshotInFlight;
 }
 async function snapshotOnce() {
-  const [interfaces, gw, sockets] = await Promise.all([listInterfaces(), gatewayAndDns(), socketTables()]);
-  const physical = interfaces.filter(i => !i.loopback);
+  const [interfaces, gw, sockets, lan] = await Promise.all([listInterfaces(), gatewayAndDns(), socketTables(), lanDevices()]);
+  const headline = core.headlineRates(interfaces);
   const wifi = await wifiInfo(interfaces);
   return { at: Date.now(), hostname: os.hostname(), interfaces,
-    rxRate: physical.reduce((a, i) => a + (i.rxRate || 0), 0),
-    txRate: physical.reduce((a, i) => a + (i.txRate || 0), 0),
+    rxRate: headline.rxRate, txRate: headline.txRate, headlineBasis: headline.basis,
     gateway: gw.gateway, routes: gw.routes, dns: gw.dns,
     listening: sockets.listening, listeningTotal: sockets.listeningTotal,
     listeningTruncated: !!sockets.listeningTruncated,
     established: sockets.established,
     establishedTruncated: !!sockets.establishedTruncated,
     establishedTotal: sockets.establishedTotal || 0,
-    connections: sockets.summary, socketSource: sockets.source, wifi };
+    connections: sockets.summary, socketSource: sockets.source, socketNote: sockets.note || '', wifi, lan: lan.rows, lanNote: lan.note };
 }
-function buildReport(snap) {
+function buildReport(snap, extra = {}) {
   return { app: 'NetworkForge', owner: 'A.R.J', brand: 'FORGE', version: APP_VERSION,
     generatedAt: new Date(snap.at).toISOString(), hostname: snap.hostname,
     gateway: snap.gateway, dns: snap.dns, interfaces: snap.interfaces,
@@ -317,7 +450,8 @@ function buildReport(snap) {
     listeningTruncated: !!snap.listeningTruncated,
     established: snap.established || [], establishedTotal: snap.establishedTotal || 0,
     establishedTruncated: !!snap.establishedTruncated,
-    connections: snap.connections, wifi: snap.wifi,
+    connections: snap.connections, wifi: snap.wifi, lan: snap.lan || [], lanNote: snap.lanNote || 'Devices are read from the neighbour cache only, without active scanning, so a device that has not talked to this computer recently may not appear; the list may be incomplete.',
+    usage: extra.usage || null, quality: extra.quality || null,
     note: 'Generated locally by NetworkForge. Public IP lookup is not included. No data was sent over the network to create this report.' };
 }
 
@@ -400,4 +534,4 @@ async function tracerouteTool(input) {
 
 module.exports = { run, cancelJob, killAllChildren, killAllChildrenAndWait, activeChildCount, activeJobCount, which, APP_VERSION,
   listInterfaces, gatewayAndDns, socketTables, wifiInfo, snapshot, buildReport,
-  pingTool, dnsTool, tracerouteTool };
+  pingTool, dnsTool, tracerouteTool, lanDevices, wakeOnLan, qualitySample, subnetBroadcasts };

@@ -1,10 +1,10 @@
 # NetworkForge Guide
 
-NetworkForge by A.R.J (FORGE brand) is a native Ubuntu/Linux network monitor and toolset.
+NetworkForge (FORGE brand) is a native Ubuntu/Linux network monitor and toolset.
 
 ## Install and start
 
-AppImage: make the file executable (chmod +x NetworkForge-1.0.4-linux-x86_64.AppImage), then run it. Debian package: sudo apt install ./NetworkForge-1.0.4-linux-amd64.deb, then launch NetworkForge from the applications menu. Verify downloads with sha256sum -c SHA256SUMS.txt before installing. Packages are unsigned; the checksums are the integrity check.
+AppImage: make the file executable (chmod +x NetworkForge-1.0.6-linux-x86_64.AppImage), then run it. Debian package: sudo apt install ./NetworkForge-1.0.6-linux-amd64.deb, then launch NetworkForge from the applications menu. Verify downloads with sha256sum -c SHA256SUMS.txt before installing. Packages are unsigned; the checksums are the integrity check.
 
 ## Overview
 
@@ -12,7 +12,15 @@ Download and upload rates for physical interfaces, default gateway, DNS servers,
 
 ## Interfaces
 
-Every interface with its state, MAC address, MTU, link speed when the hardware reports it, IPv4 and IPv6 addresses with prefix lengths, current rates, totals since boot, packets, errors, and dropped packets. Select an interface for its detail panel, and close it with the Close button. Loopback is hidden from lists unless you enable it in Settings, and loopback traffic never counts toward headline rates. Counter resets are reported as 0 rather than a false spike.
+Every interface with its state, MAC address, MTU, link speed when the hardware reports it, IPv4 and IPv6 addresses with prefix lengths, current rates, totals since boot, packets, errors, and dropped packets. Select an interface for its detail panel, and close it with the Close button. Loopback is hidden from lists unless you enable it in Settings, and loopback and virtual-interface traffic (container bridges, VM bridges, VPN tunnels) never counts toward headline rates or usage totals, so each byte is counted once on Docker and virtual-machine hosts; virtual interfaces still appear in the list with their own rates. Counter resets are reported as 0 rather than a false spike.
+
+## Usage and LAN
+
+Daily and monthly data usage per interface is stored only on this device and counted while NetworkForge is running, on your local calendar. Traffic while the app is closed is not guessed or back-filled and gaps over 5 minutes re-baseline, and counter resets or implausible jumps count as zero rather than a false spike. Set a monthly cap per interface (0 turns it off); alerts appear in the app at 80% and 100% of the cap, once per level per month, and caps never block traffic. Recent daily totals for all interfaces are listed under the table.
+
+Local network devices come from this computer's neighbour cache (ARP and the neighbour table): NetworkForge does not actively scan, so a device that has not talked to this computer recently may not appear, and no vendor database or outside service is consulted. MAC addresses are labelled factory assigned or locally administered (often randomised). Wake sends one Wake-on-LAN magic packet on the local network to a listed, saved, or typed MAC address; the target must have Wake-on-LAN enabled, and a sent packet cannot confirm the device woke up. Up to 32 wake devices can be saved with names.
+
+Gateway connection quality records latency, jitter, and packet loss to your default gateway. Sampling is off by default; when enabled, three small pings go to the local gateway once a minute while the app is open and not paused, which is negligible on metered links and never leaves the local network. Sample now takes one reading immediately. History keeps the most recent 1,440 samples with average, 95th-percentile, jitter, and loss summaries; the latency chart buckets the whole kept history into at most 240 points, preserving each bucket peak and failure marks, so older samples are not clipped. If there is no gateway, ping is missing, or the gateway does not answer, the view says so plainly and the failed sample is recorded as failed, never as 0 ms.
 
 ## Ports and connections
 
@@ -20,7 +28,7 @@ Listening TCP and UDP ports with the address they bind, whether they are reachab
 
 ## Wi-Fi
 
-When wireless hardware is present, NetworkForge lists nearby networks with signal strength, security, and frequency, and marks the connected network. When no wireless interface exists, or neither nmcli nor iw is installed, the view says so plainly instead of showing empty data.
+When wireless hardware is present, NetworkForge lists nearby networks from the NetworkManager cache with signal strength, security, and frequency, and marks the connected network. It never requests a Wi-Fi rescan and refreshes this cached view at most every 30 seconds. When no wireless interface exists, or neither nmcli nor iw is installed, the view says so plainly instead of showing empty data.
 
 ## Tools: ping
 
@@ -40,11 +48,11 @@ NetworkForge deliberately does not look up your public IP address, because that 
 
 ## Settings and accessibility
 
-Refresh interval, reduced motion, and loopback visibility are saved on this device only. Navigation is via the hamburger menu, with a Back button for the previous view and a Close button in the menu. All controls are keyboard reachable with visible focus, type is sized for readability, and the system reduced-motion preference is respected.
+Refresh interval, reduced motion, loopback visibility, and gateway-quality sampling are saved on this device only. Navigation is via the hamburger menu, with a Back button for the previous view and a Close button in the menu. All controls are keyboard reachable with visible focus, type is sized for readability, and the system reduced-motion preference is respected.
 
 ## Data safety
 
-NetworkForge reads standard Linux system files (/proc, /sys, /etc/resolv.conf) and runs only fixed system commands (ss, ping, traceroute/tracepath, nmcli, iw) with validated arguments and no shell. It sends no network traffic except the ping, DNS, and traceroute requests you start yourself. It requests no administrator rights and changes no network settings. On close, sampling timers stop and every child process is terminated; no zombie or orphaned processes remain.
+NetworkForge reads standard Linux system files (/proc, /sys, /etc/resolv.conf) and runs only fixed system commands (ss, ip, ping, traceroute/tracepath, nmcli, iw) with validated arguments and no shell. It sends no network traffic except the ping, DNS, and traceroute requests you start yourself, Wake-on-LAN packets you send, and gateway quality pings if you enable that sampling. Usage, caps, saved wake devices, and quality history stay in one bounded local file; a corrupt file is kept aside and counting restarts honestly from zero. It requests no administrator rights and changes no network settings. On close, sampling timers stop and every child process is terminated; no zombie or orphaned processes remain.
 
 ## Pro and sponsorship
 

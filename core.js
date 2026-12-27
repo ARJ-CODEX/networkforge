@@ -19,6 +19,80 @@ function formatSpeed(mbps) {
   return v >= 1000 ? `${(v / 1000).toFixed(v % 1000 ? 1 : 0)} Gb/s` : `${v} Mb/s`;
 }
 
+/* ---------- Interface classification ----------
+   Headline rates must count each byte once. Virtual interfaces
+   (container bridges/veth, VM bridges, VPN tunnels, VLAN and bond
+   aggregates) carry traffic that also crosses a physical interface,
+   so summing them double-counts on Docker/VM hosts. A backing
+   /sys device (hasDevice) is the strongest physical signal; name
+   patterns cover hosts where sysfs is unavailable. */
+const VIRTUAL_IFACE = /^(docker\d*|docker_|veth|virbr\d*|br\d*|br-|bridge\d*|podman\d*|lxcbr\d*|ovs-|vxlan|genev|tun\d*|tap\d*|ppp\d*|wg\d*|tailscale\d*|zt[0-9a-z]+|vmnet\d*|vboxnet\d*|bond\d*|dummy\d*|sit\d*|gre\d*|ip6tnl\d*|vlan\d*|macvlan\d*|ipvlan\d*|cni\d*|flannel\d*|cali[0-9a-f]+|kube-ipvs\d*|antrea|ipsec)/i;
+function classifyInterface(name, opts = {}) {
+  const n = String(name || '');
+  if (n === 'lo') return 'loopback';
+  if (VIRTUAL_IFACE.test(n) || /\.\d+$/.test(n)) return 'virtual';
+  if (opts.wireless || opts.hasDevice) return 'physical';
+  if (opts.hasDevice === false) return 'virtual';
+  return 'physical';
+}
+function headlineRates(interfaces) {
+  const rows = (Array.isArray(interfaces) ? interfaces : [])
+    .filter(i => i && !i.loopback && i.name !== 'lo');
+  const kind = i => i.kind || classifyInterface(i.name, i);
+  const physical = rows.filter(i => kind(i) === 'physical');
+  // No physical interface: virtual interfaces duplicate each other's
+  // traffic (bridge + veth + tunnel), so summing them double-counts.
+  // Report only the single busiest virtual interface, labelled honestly.
+  const basis = physical.length ? physical
+    : rows.slice().sort((a, b) =>
+        ((Number(b.rxRate) || 0) + (Number(b.txRate) || 0)) -
+        ((Number(a.rxRate) || 0) + (Number(a.txRate) || 0))).slice(0, 1);
+  return { rxRate: basis.reduce((a, i) => a + (Number(i.rxRate) || 0), 0),
+    txRate: basis.reduce((a, i) => a + (Number(i.txRate) || 0), 0),
+    basis: physical.length ? 'physical interfaces'
+      : 'busiest virtual interface (no physical interface reported)' };
+}
+
+/* ss output is only complete when ss exited cleanly in time. Partial
+   output from a timed-out/killed ss must never be reported as the full
+   socket table (that under-reports listening ports and connections). */
+function acceptSsResult(r) {
+  return !!r && r.code === 0 && !r.timedOut && !r.cancelled;
+}
+/* Bounded wait for quit-time flushing: a hung filesystem must not hang
+   exit forever. Resolves fallback after ms; never rejects. */
+function withTimeout(promise, ms, fallback = false) {
+  return new Promise(resolve => {
+    let done = false;
+    const finish = v => { if (!done) { done = true; clearTimeout(t); resolve(v); } };
+    const t = setTimeout(() => finish(fallback), Math.max(0, Number(ms) || 0));
+    Promise.resolve(promise).then(finish, () => finish(fallback));
+  });
+}
+/* Bucket the full quality history (up to 1,440 samples) into at most
+   maxPoints chart points covering the WHOLE history, preserving each
+   bucket's peak latency and failure count, so older samples are never
+   silently clipped from the chart. */
+function qualityChartSamples(samples, maxPoints = 240) {
+  const rows = (Array.isArray(samples) ? samples : []).filter(q => q && Number.isFinite(Number(q.at)));
+  const cap = Math.max(2, Math.floor(Number(maxPoints)) || 240);
+  if (rows.length <= cap) return rows.map(q => ({ ...q, count: 1, failures: q.ok ? 0 : 1 }));
+  const out = [];
+  for (let b = 0; b < cap; b++) {
+    const slice = rows.slice(Math.floor(b * rows.length / cap),
+      Math.floor((b + 1) * rows.length / cap));
+    if (!slice.length) continue;
+    const ok = slice.filter(q => q.ok && Number(q.avgMs) > 0);
+    out.push({ at: slice[slice.length - 1].at, gateway: slice[slice.length - 1].gateway || '',
+      ok: ok.length > 0,
+      avgMs: ok.length ? Math.max(...ok.map(q => Number(q.avgMs))) : null,
+      jitterMs: null, lossPercent: Math.round(slice.reduce((a, q) =>
+        a + (Number(q.lossPercent) || 0), 0) / slice.length * 10) / 10,
+      count: slice.length, failures: slice.length - ok.length });
+  }
+  return out;
+}
+
 /* ---------- Host / IP validation (strict; rejects shell metacharacters) ---------- */
 function isIPv4(s) {
   const p = String(s).split('.');
@@ -293,14 +367,27 @@ function parseIwLink(text) {
 /* ---------- Tool output parsers ---------- */
 function parsePingOutput(text) {
   const s = String(text || '');
-  const times = [...s.matchAll(/time[=<]([\d.]+)\s*ms/g)].map(m => Number(m[1]));
-  const stats = s.match(/(\d+) packets transmitted, (\d+)(?: packets)? received(?:, \+\d+ errors)?, ([\d.]+)% packet loss/);
-  const rtt = s.match(/rtt min\/avg\/max\/mdev = ([\d.]+)\/([\d.]+)\/([\d.]+)\/([\d.]+) ms/);
+  const num = v => Number(String(v).replace(',', '.'));
+  // Reply time label is localised (time/Zeit/temps/tiempo/tempo/tijd/...);
+  // anchor on icmp_seq + ttl shape instead of the English word alone.
+  const times = [...s.matchAll(/(?:time|zeit|temps|tiempo|tempo|tijd|tid|aika|czas|doba)[=<]([\d]+(?:[.,][\d]+)?)\s*ms/gi)]
+    .map(m => num(m[1])).filter(v => Number.isFinite(v));
+  const stats = s.match(/(\d+) packets transmitted, (\d+)(?: packets)? received(?:, \+\d+ errors)?, ([\d.,]+)% packet loss/);
+  // Localised summary: first two integers are transmitted/received and the
+  // percent is loss, whatever the words around them are.
+  const locStats = stats ? null : s.match(/(\d+)\D{1,40}?(\d+)\D{1,40}?([\d]+(?:[.,][\d]+)?)\s*%/);
+  const rtt = s.match(/rtt min\/avg\/max\/mdev = ([\d.,]+)\/([\d.,]+)\/([\d.,]+)\/([\d.,]+) ms/);
+  const transmitted = stats ? Number(stats[1]) : locStats ? Number(locStats[1]) : null;
+  const received = stats ? Number(stats[2]) : locStats ? Number(locStats[2]) : (times.length || null);
+  const lossPercent = stats ? num(stats[3]) : locStats ? num(locStats[3])
+    : transmitted && received != null ? Math.round((1 - received / transmitted) * 1000) / 10 : null;
+  const avgFromTimes = times.length ? Math.round(times.reduce((a, v) => a + v, 0) / times.length * 1000) / 1000 : null;
   return { replies: times.length, timesMs: times.slice(0, 64),
-    transmitted: stats ? Number(stats[1]) : null, received: stats ? Number(stats[2]) : null,
-    lossPercent: stats ? Number(stats[3]) : null,
-    minMs: rtt ? Number(rtt[1]) : null, avgMs: rtt ? Number(rtt[2]) : null,
-    maxMs: rtt ? Number(rtt[3]) : null };
+    transmitted, received, lossPercent,
+    minMs: rtt ? num(rtt[1]) : times.length ? Math.min(...times) : null,
+    avgMs: rtt ? num(rtt[2]) : avgFromTimes,
+    maxMs: rtt ? num(rtt[3]) : times.length ? Math.max(...times) : null,
+    jitterMs: rtt ? num(rtt[4]) : null };
 }
 function parseTracerouteOutput(text) {
   const hops = [];
@@ -330,12 +417,13 @@ function shapeDnsRecords(type, records) {
 }
 
 /* ---------- Settings, history, report ---------- */
-const DEFAULT_SETTINGS = Object.freeze({ intervalMs: 2000, reducedMotion: false, showLoopback: false });
+const DEFAULT_SETTINGS = Object.freeze({ intervalMs: 2000, reducedMotion: false, showLoopback: false, qualitySampling: false });
 function validateSettings(input) {
   const s = (input && typeof input === 'object' && !Array.isArray(input)) ? input : {};
   const intervals = [1000, 2000, 3000, 5000, 10000];
   return { intervalMs: intervals.includes(Number(s.intervalMs)) ? Number(s.intervalMs) : 2000,
-    reducedMotion: s.reducedMotion === true, showLoopback: s.showLoopback === true };
+    reducedMotion: s.reducedMotion === true, showLoopback: s.showLoopback === true,
+    qualitySampling: s.qualitySampling === true };
 }
 function ringPush(arr, item, cap = 300) {
   const limit = Number.isFinite(Number(cap)) ? Math.max(0, Math.floor(Number(cap))) : 300;
@@ -369,8 +457,422 @@ function buildReportText(report) {
   const c = r.connections || {};
   lines.push('', `Connections: ${c.total || 0} total, ${c.established || 0} established, ${c.listening || 0} listening`);
   lines.push(`Wi-Fi: ${r.wifi && r.wifi.available ? (r.wifi.connectedSsid || 'available, not connected') : 'not available on this device'}`);
+  if (r.usage && Array.isArray(r.usage.rows) && r.usage.rows.length) {
+    lines.push('', 'Data usage (counted only while NetworkForge was running; local calendar):');
+    for (const u of r.usage.rows) {
+      lines.push(`- ${u.iface}: today ${formatBytes(u.todayTotal)} (down ${formatBytes(u.todayRx)}, up ${formatBytes(u.todayTx)}), ` +
+        `this month ${formatBytes(u.monthTotal)}${u.capBytes ? ` of ${formatBytes(u.capBytes)} cap (${u.capPercent}%)` : ', no cap set'}`);
+    }
+  }
+  lines.push('', `Local network note: ${r.lanNote || 'Devices are read from the neighbour cache only, without active scanning, so a device that has not talked to this computer recently may not appear; the list may be incomplete.'}`);
+  if (Array.isArray(r.lan) && r.lan.length) {
+    lines.push('', 'Local network devices seen in the neighbour cache:');
+    for (const d of r.lan) lines.push(`- ${d.ip} ${d.mac || 'MAC not reported'} via ${d.iface || '?'} (${d.state || 'seen'})`);
+  }
+  if (r.quality && r.quality.summary && r.quality.summary.count) {
+    const q = r.quality.summary;
+    lines.push('', `Gateway quality history: ${q.count} sample(s), ${q.failures} failed, ` +
+      `average ${q.avgMs == null ? 'not available' : q.avgMs + ' ms'}, average jitter ` +
+      `${q.avgJitterMs == null ? 'not available' : q.avgJitterMs + ' ms'}, average loss ${q.avgLossPercent}%.`);
+  }
   lines.push('', 'Generated locally by NetworkForge. No data was sent over the network to create this report.');
   return lines.join('\n') + '\n';
+}
+
+/* ---------- Persistent usage, data caps, LAN, Wake-on-LAN, quality ----------
+   Local-first by design: plain bounded JSON on this device, no account,
+   no cloud, no external lookup. Day/month boundaries use the device's
+   local calendar, which matches how metered plans are usually read.
+   Usage is counted only while NetworkForge runs; traffic while it is
+   closed is never invented or back-filled. */
+const USAGE_MAX_DAYS = 400, USAGE_MAX_IFACES = 64, QUALITY_MAX = 1440, WOL_MAX = 32;
+const CAP_MAX_BYTES = 100 * 1024 ** 4; // 100 TB monthly cap ceiling
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/, MONTH_RE = /^\d{4}-\d{2}$/;
+function isPlainObject(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+function safeBytes(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? Math.min(Math.floor(n), 1e18) : null;
+}
+function dayKey(at) {
+  const d = new Date(at);
+  if (!Number.isFinite(d.getTime())) return null;
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+function validDayKey(k) {
+  if (!DAY_RE.test(k)) return false;
+  const [y, m, d] = k.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+function emptyUsageStore() {
+  return { version: 1, last: {}, days: {}, caps: {}, wolDevices: [], quality: [] };
+}
+/* True when a store carries no user history at all (a counter baseline
+   alone is not history). A second instance that never loaded the live
+   store holds exactly this, and flushing it must never clear history. */
+function usageStoreHasContent(store) {
+  const s = sanitizeUsageStore(store);
+  return Object.keys(s.days).length > 0 || Object.keys(s.caps).length > 0 ||
+    s.wolDevices.length > 0 || s.quality.length > 0;
+}
+/* Merge two stores without losing history: daily totals keep the larger
+   value, caps/WoL names prefer the incoming copy, quality samples are
+   unioned and de-duplicated, baselines keep the newer reading. Used as
+   a guard so a stale/empty writer can never erase the live store. */
+function mergeUsageStores(existingInput, incomingInput, now = Date.now()) {
+  const existing = sanitizeUsageStore(existingInput, now);
+  const incoming = sanitizeUsageStore(incomingInput, now);
+  const out = sanitizeUsageStore(existing, now);
+  for (const [day, per] of Object.entries(incoming.days)) {
+    const row = out.days[day] || (out.days[day] = {});
+    for (const [iface, v] of Object.entries(per)) {
+      const cur = row[iface] || (row[iface] = { rx: 0, tx: 0 });
+      cur.rx = Math.max(cur.rx, v.rx); cur.tx = Math.max(cur.tx, v.tx);
+    }
+  }
+  for (const [iface, cap] of Object.entries(incoming.caps)) out.caps[iface] = cap;
+  for (const d of incoming.wolDevices) {
+    const found = out.wolDevices.find(x => x.mac === d.mac);
+    if (found) found.name = d.name; else out.wolDevices.push(d);
+  }
+  const seen = new Set(out.quality.map(q => `${q.at}|${q.gateway}|${q.avgMs}|${q.lossPercent}`));
+  for (const q of incoming.quality) {
+    const key = `${q.at}|${q.gateway}|${q.avgMs}|${q.lossPercent}`;
+    if (!seen.has(key)) { seen.add(key); out.quality.push(q); }
+  }
+  for (const [iface, base] of Object.entries(incoming.last)) {
+    if (!out.last[iface] || base.at >= out.last[iface].at) out.last[iface] = base;
+  }
+  return sanitizeUsageStore(out, now);
+}
+function normalizeMac(input) {
+  if (typeof input !== 'string') return null;
+  const hex = input.trim().toLowerCase().replace(/[:\-.\s]/g, '');
+  if (!/^[0-9a-f]{12}$/.test(hex)) return null;
+  return hex.match(/../g).join(':');
+}
+function validateMac(input) {
+  const mac = normalizeMac(input);
+  if (!mac) return { ok: false, error: 'Enter a MAC address like aa:bb:cc:dd:ee:ff.' };
+  if (mac === '00:00:00:00:00:00' || mac === 'ff:ff:ff:ff:ff:ff') {
+    return { ok: false, error: 'That MAC address cannot identify one device.' };
+  }
+  if (parseInt(mac.slice(0, 2), 16) & 1) {
+    return { ok: false, error: 'Multicast MAC addresses cannot be woken. Enter the device unicast MAC.' };
+  }
+  return { ok: true, mac };
+}
+function macKind(macInput) {
+  const mac = normalizeMac(macInput);
+  if (!mac) return 'unknown';
+  const first = parseInt(mac.slice(0, 2), 16);
+  if (first & 1) return 'multicast';
+  if (first & 2) return 'locally administered (often randomised)';
+  return 'factory assigned';
+}
+function magicPacket(macInput) {
+  const v = validateMac(macInput);
+  if (!v.ok) return null;
+  const bytes = v.mac.split(':').map(h => parseInt(h, 16));
+  const out = new Uint8Array(102);
+  out.fill(0xff, 0, 6);
+  for (let i = 0; i < 16; i++) out.set(bytes, 6 + i * 6);
+  return out;
+}
+function sanitizeUsageStore(input, now = Date.now()) {
+  const store = emptyUsageStore();
+  if (!isPlainObject(input)) return store;
+  const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+  // Never drop history because the clock moved backwards: retention is
+  // bounded by count (USAGE_MAX_DAYS newest kept), not by comparing
+  // stored dates against a possibly wrong 'now'.
+  if (isPlainObject(input.last)) {
+    for (const [iface, v] of Object.entries(input.last).slice(0, USAGE_MAX_IFACES * 4)) {
+      if (!isIfaceName(iface) || !isPlainObject(v)) continue;
+      if (classifyInterface(iface) === 'virtual') continue; // historical double-count purge
+      const rx = safeBytes(v.rx), tx = safeBytes(v.tx), at = Number(v.at);
+      if (rx == null || tx == null || !Number.isFinite(at) || at <= 0) continue;
+      if (Object.keys(store.last).length >= USAGE_MAX_IFACES) break;
+      store.last[iface] = { rx, tx, at: Math.floor(at) };
+    }
+  }
+  if (isPlainObject(input.days)) {
+    for (const day of Object.keys(input.days).sort()) {
+      if (!validDayKey(day)) continue;
+      const per = input.days[day];
+      if (!isPlainObject(per)) continue;
+      const row = {};
+      for (const [iface, v] of Object.entries(per)) {
+        if (!isIfaceName(iface) || !isPlainObject(v)) continue;
+        if (classifyInterface(iface) === 'virtual') continue;
+        const rx = safeBytes(v.rx), tx = safeBytes(v.tx);
+        if (rx == null || tx == null) continue;
+        row[iface] = { rx, tx };
+        if (Object.keys(row).length >= USAGE_MAX_IFACES) break;
+      }
+      if (Object.keys(row).length) store.days[day] = row;
+    }
+    const keys = Object.keys(store.days).sort();
+    while (keys.length > USAGE_MAX_DAYS) delete store.days[keys.shift()];
+  }
+  if (isPlainObject(input.caps)) {
+    for (const [iface, v] of Object.entries(input.caps)) {
+      if (!isIfaceName(iface) || !isPlainObject(v)) continue;
+      if (classifyInterface(iface) === 'virtual') continue;
+      const cap = safeBytes(v.monthlyBytes);
+      if (cap == null || cap > CAP_MAX_BYTES) continue;
+      store.caps[iface] = { monthlyBytes: cap,
+        alertedMonth: MONTH_RE.test(v.alertedMonth || '') ? v.alertedMonth : '',
+        alertedLevel: [0, 80, 100].includes(v.alertedLevel) ? v.alertedLevel : 0 };
+      if (Object.keys(store.caps).length >= USAGE_MAX_IFACES) break;
+    }
+  }
+  if (Array.isArray(input.wolDevices)) {
+    const seen = new Set();
+    for (const d of input.wolDevices) {
+      if (!isPlainObject(d)) continue;
+      const v = validateMac(d.mac);
+      if (!v.ok || seen.has(v.mac)) continue;
+      seen.add(v.mac);
+      store.wolDevices.push({ name: cleanText(d.name, 40) || v.mac, mac: v.mac });
+      if (store.wolDevices.length >= WOL_MAX) break;
+    }
+  }
+  if (Array.isArray(input.quality)) {
+    for (const q of input.quality.slice(-QUALITY_MAX * 2)) {
+      if (!isPlainObject(q)) continue;
+      const at = Number(q.at);
+      if (!Number.isFinite(at) || at <= 0) continue; // future kept: clock may be back
+      const num = (x, hi) => x != null && x !== '' && Number.isFinite(Number(x)) && Number(x) >= 0 && Number(x) <= hi
+        ? Math.round(Number(x) * 10) / 10 : null;
+      const avgMs = q.ok === true ? num(q.avgMs, 60000) : null;
+      const ok = avgMs != null && avgMs > 0; // 0ms is never a real reply
+      store.quality.push({ at: Math.floor(at),
+        gateway: isIPv4(q.gateway) || isIPv6(q.gateway) ? q.gateway : '',
+        ok, avgMs: ok ? avgMs : null,
+        jitterMs: ok ? num(q.jitterMs, 60000) : null,
+        lossPercent: num(q.lossPercent, 100) == null ? 100 : num(q.lossPercent, 100) });
+    }
+    store.quality.sort((a, b) => a.at - b.at);
+    store.quality = store.quality.slice(-QUALITY_MAX);
+  }
+  return store;
+}
+/* Counter delta with reset/wrap honesty: a decrease is a reset (0)
+   unless it is a plausible 32-bit wrap; an implausibly large jump for
+   the elapsed time is also treated as a reset, never a false spike. */
+function counterDelta(prev, cur, elapsedSec) {
+  const p = safeBytes(prev), c = safeBytes(cur), dt = Number(elapsedSec);
+  if (p == null || c == null || !Number.isFinite(dt) || dt <= 0) return 0;
+  const maxPlausible = dt * 12.5e9 + 1e8; // 100 Gb/s plus slack
+  if (c >= p) return c - p <= maxPlausible ? c - p : 0;
+  const wrap = 2 ** 32;
+  if (p < wrap && p > wrap / 2) {
+    const d = (wrap - p) + c;
+    if (d <= maxPlausible) return d;
+  }
+  return 0;
+}
+function monthTotals(store, month) {
+  const totals = {};
+  for (const [day, per] of Object.entries(store.days || {})) {
+    if (!day.startsWith(month)) continue;
+    for (const [iface, v] of Object.entries(per)) {
+      const t = totals[iface] || (totals[iface] = { rx: 0, tx: 0 });
+      t.rx += v.rx; t.tx += v.tx;
+    }
+  }
+  return totals;
+}
+function accumulateUsage(inputStore, interfaces, at = Date.now()) {
+  const store = sanitizeUsageStore(inputStore, at);
+  const alerts = [];
+  let changed = false;
+  const day = dayKey(at), month = day ? day.slice(0, 7) : '';
+  if (!day) return { store, alerts, changed };
+  for (const i of Array.isArray(interfaces) ? interfaces.slice(0, USAGE_MAX_IFACES) : []) {
+    if (!i || i.loopback || !isIfaceName(i.name)) continue;
+    if ((i.kind || classifyInterface(i.name, i)) === 'virtual') continue; // would double-count physical traffic
+    const rx = safeBytes(i.rxBytes), tx = safeBytes(i.txBytes);
+    if (rx == null || tx == null) continue;
+    const prev = store.last[i.name];
+    if (prev && at > prev.at) {
+      const elapsed = (at - prev.at) / 1000;
+      // Long gaps (app closed, machine asleep) only re-baseline: the
+      // traffic in between was not observed and is not claimed.
+      if (elapsed <= 300) {
+        const drx = counterDelta(prev.rx, rx, elapsed);
+        const dtx = counterDelta(prev.tx, tx, elapsed);
+        if (drx || dtx) {
+          // Split proportionally across local midnights so a sample
+          // spanning a day/month boundary lands on the right days.
+          const span = at - prev.at;
+          let cursor = prev.at, assignedRx = 0, assignedTx = 0;
+          while (cursor < at) {
+            const d = new Date(cursor);
+            const nextMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+            const segEnd = Math.min(at, nextMidnight);
+            const last = segEnd === at;
+            const shareRx = last ? drx - assignedRx : Math.floor(drx * (segEnd - cursor) / span);
+            const shareTx = last ? dtx - assignedTx : Math.floor(dtx * (segEnd - cursor) / span);
+            assignedRx += shareRx; assignedTx += shareTx;
+            const segDay = dayKey(cursor);
+            const per = store.days[segDay] || (store.days[segDay] = {});
+            const row = per[i.name] || (per[i.name] = { rx: 0, tx: 0 });
+            row.rx = Math.min(row.rx + shareRx, 1e18);
+            row.tx = Math.min(row.tx + shareTx, 1e18);
+            cursor = segEnd;
+          }
+          changed = true;
+        }
+      }
+    }
+    if (prev && at <= prev.at) continue; // clock moved back: keep newer baseline/history
+    if (!prev || prev.rx !== rx || prev.tx !== tx || prev.at !== at) changed = true;
+    store.last[i.name] = { rx, tx, at: Math.floor(at) };
+  }
+  const totals = monthTotals(store, month);
+  for (const [iface, cap] of Object.entries(store.caps)) {
+    if (!cap.monthlyBytes) continue;
+    if (cap.alertedMonth !== month) { cap.alertedMonth = month; cap.alertedLevel = 0; changed = true; }
+    const t = totals[iface] || { rx: 0, tx: 0 };
+    const used = t.rx + t.tx;
+    const percent = Math.floor(used / cap.monthlyBytes * 100);
+    const level = percent >= 100 ? 100 : percent >= 80 ? 80 : 0;
+    if (level > cap.alertedLevel) {
+      cap.alertedLevel = level; changed = true;
+      alerts.push({ iface, level, percent, usedBytes: used, capBytes: cap.monthlyBytes, month });
+    }
+  }
+  return { store: sanitizeUsageStore(store, at), alerts, changed };
+}
+function usageSummary(inputStore, at = Date.now(), ifaceNames = []) {
+  const store = sanitizeUsageStore(inputStore, at);
+  const day = dayKey(at) || '', month = day.slice(0, 7);
+  const totals = monthTotals(store, month);
+  const names = [...new Set([...(Array.isArray(ifaceNames) ? ifaceNames : []),
+    ...Object.keys(store.days[day] || {}), ...Object.keys(totals), ...Object.keys(store.caps)])]
+    .filter(n => isIfaceName(n) && classifyInterface(n) !== 'virtual').sort().slice(0, USAGE_MAX_IFACES);
+  const rows = names.map(iface => {
+    const today = (store.days[day] || {})[iface] || { rx: 0, tx: 0 };
+    const mon = totals[iface] || { rx: 0, tx: 0 };
+    const capBytes = store.caps[iface] ? store.caps[iface].monthlyBytes : 0;
+    const monthTotal = mon.rx + mon.tx;
+    return { iface, todayRx: today.rx, todayTx: today.tx, todayTotal: today.rx + today.tx,
+      monthRx: mon.rx, monthTx: mon.tx, monthTotal, capBytes,
+      capPercent: capBytes ? Math.floor(monthTotal / capBytes * 100) : null };
+  });
+  // Recent daily totals (all interfaces) for a compact 14-day view.
+  const recentDays = Object.keys(store.days).sort().slice(-14).map(d => {
+    let rx = 0, tx = 0;
+    for (const v of Object.values(store.days[d])) { rx += v.rx; tx += v.tx; }
+    return { day: d, rx, tx, total: rx + tx };
+  });
+  return { day, month, rows, recentDays,
+    note: 'Counted while NetworkForge was running (gaps over 5 minutes re-baseline), on the local calendar.' };
+}
+function setDataCap(inputStore, iface, monthlyBytes, at = Date.now()) {
+  if (!isIfaceName(iface)) return { ok: false, error: 'Choose a valid interface.' };
+  const cap = safeBytes(monthlyBytes);
+  if (cap == null || cap > CAP_MAX_BYTES) {
+    return { ok: false, error: 'Cap must be between 0 (off) and 100 TB per month.' };
+  }
+  const store = sanitizeUsageStore(inputStore, at);
+  if (cap === 0) delete store.caps[iface];
+  else { const month = (dayKey(at) || '').slice(0, 7); const prev = store.caps[iface];
+    store.caps[iface] = { monthlyBytes: cap, alertedMonth: month,
+      alertedLevel: prev && prev.alertedMonth === month ? prev.alertedLevel : 0 }; }
+  return { ok: true, store };
+}
+function upsertWolDevice(inputStore, name, macInput, at = Date.now()) {
+  const v = validateMac(macInput);
+  if (!v.ok) return v;
+  const store = sanitizeUsageStore(inputStore, at);
+  const cleanName = cleanText(name, 40) || v.mac;
+  const existing = store.wolDevices.find(d => d.mac === v.mac);
+  if (existing) existing.name = cleanName;
+  else {
+    if (store.wolDevices.length >= WOL_MAX) {
+      return { ok: false, error: `At most ${WOL_MAX} saved wake devices are kept.` };
+    }
+    store.wolDevices.push({ name: cleanName, mac: v.mac });
+  }
+  return { ok: true, store, device: { name: cleanName, mac: v.mac } };
+}
+function removeWolDevice(inputStore, macInput, at = Date.now()) {
+  const mac = normalizeMac(macInput);
+  const store = sanitizeUsageStore(inputStore, at);
+  const before = store.wolDevices.length;
+  store.wolDevices = store.wolDevices.filter(d => d.mac !== mac);
+  return { ok: store.wolDevices.length !== before, store };
+}
+function addQualitySample(inputStore, sample, at = Date.now()) {
+  const store = sanitizeUsageStore(inputStore, at);
+  store.quality.push(sample);
+  return sanitizeUsageStore(store, at);
+}
+function qualitySummary(samples) {
+  const rows = Array.isArray(samples) ? samples : [];
+  const okRows = rows.filter(q => q && q.ok && Number(q.avgMs) > 0);
+  const avg = (list, key) => { const vals = list.filter(q => q[key] != null && q[key] !== '').map(q => Number(q[key]))
+      .filter(v => Number.isFinite(v) && v >= 0);
+    return vals.length ? Math.round(vals.reduce((a, v) => a + v, 0) / vals.length * 10) / 10 : null; };
+  const sorted = okRows.map(q => Number(q.avgMs)).sort((a, b) => a - b);
+  return { count: rows.length, failures: rows.length - okRows.length,
+    avgMs: avg(okRows, 'avgMs'),
+    p95Ms: sorted.length ? (() => { const rank = 0.95 * (sorted.length - 1);
+        const lo = Math.floor(rank), hi = Math.ceil(rank);
+        return Math.round((sorted[lo] + (sorted[hi] - sorted[lo]) * (rank - lo)) * 10) / 10; })() : null,
+    avgJitterMs: avg(okRows.filter(q => Number.isFinite(Number(q.jitterMs))), 'jitterMs'),
+    avgLossPercent: rows.length ? avg(rows, 'lossPercent') : 0,
+    last: rows.length ? rows[rows.length - 1] : null };
+}
+/* LAN discovery reads only the kernel neighbour cache (ARP + ip neigh):
+   no active scanning, no external service, nothing sent on the wire. */
+function parseArp(text) {
+  const rows = [];
+  for (const line of String(text || '').split('\n').slice(1)) {
+    const p = line.trim().split(/\s+/);
+    if (p.length < 6 || !isIPv4(p[0])) continue;
+    const flags = parseInt(p[2], 16);
+    const mac = normalizeMac(p[3]);
+    if (!(flags & 0x2) || !mac || mac === '00:00:00:00:00:00') continue;
+    rows.push({ ip: p[0], mac, iface: isIfaceName(p[5]) ? p[5] : '', state: 'seen' });
+    if (rows.length >= 512) break;
+  }
+  return rows;
+}
+function parseIpNeigh(text) {
+  const rows = [];
+  for (const line of String(text || '').split('\n')) {
+    const p = line.trim().split(/\s+/);
+    if (p.length < 3 || !(isIPv4(p[0]) || isIPv6(p[0]))) continue;
+    const devAt = p.indexOf('dev'), llAt = p.indexOf('lladdr');
+    const iface = devAt >= 0 && isIfaceName(p[devAt + 1]) ? p[devAt + 1] : '';
+    const mac = llAt >= 0 ? normalizeMac(p[llAt + 1]) : null;
+    const state = cleanText(p[p.length - 1], 24).toLowerCase() || 'seen';
+    if (!mac || mac === '00:00:00:00:00:00' || state === 'failed' || state === 'incomplete') continue; // unidentified, not a device
+    rows.push({ ip: p[0], mac, iface, state });
+    if (rows.length >= 512) break;
+  }
+  return rows;
+}
+function mergeLan(arpRows, neighRows) {
+  const byKey = new Map();
+  for (const r of [...(arpRows || []), ...(neighRows || [])]) {
+    if (!r || !(isIPv4(r.ip) || isIPv6(r.ip)) || normalizeMac(r.mac) === '00:00:00:00:00:00') continue;
+    const key = `${r.ip}|${r.iface || ''}`;
+    const prev = byKey.get(key);
+    // Neighbour-table state is richer than the ARP "seen" label.
+    if (!prev || (!prev.mac && r.mac) || (prev.state === 'seen' && r.state !== 'seen')) {
+      byKey.set(key, { ip: r.ip, mac: r.mac || null, iface: r.iface || '',
+        state: cleanText(r.state, 24) || 'seen', macKind: r.mac ? macKind(r.mac) : 'unknown' });
+    }
+  }
+  return [...byKey.values()]
+    .sort((a, b) => a.ip.localeCompare(b.ip, undefined, { numeric: true }))
+    .slice(0, 512);
 }
 
 module.exports = { clamp, cleanText, formatBytes, formatRate, formatSpeed,
@@ -379,4 +881,10 @@ module.exports = { clamp, cleanText, formatBytes, formatRate, formatSpeed,
   parseNetDev, netRates, hexToIPv4, hexToIPv6, parseProcRoute, defaultGateway, parseResolvConf,
   splitAddrPort, parseSs, parseProcNet, isListening, summarizeConnections, sortPorts, filterPorts,
   exposureLabel, parseNmcliWifi, parseIwLink, parsePingOutput, parseTracerouteOutput, shapeDnsRecords,
-  DEFAULT_SETTINGS, validateSettings, ringPush, buildReportText };
+  DEFAULT_SETTINGS, validateSettings, ringPush, buildReportText,
+  dayKey, validDayKey, emptyUsageStore, sanitizeUsageStore, usageStoreHasContent,
+  mergeUsageStores, counterDelta,
+  accumulateUsage, usageSummary, setDataCap, normalizeMac, validateMac, macKind,
+  magicPacket, upsertWolDevice, removeWolDevice, addQualitySample, qualitySummary,
+  parseArp, parseIpNeigh, mergeLan, CAP_MAX_BYTES, classifyInterface, headlineRates,
+  acceptSsResult, withTimeout, qualityChartSamples };

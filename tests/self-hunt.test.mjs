@@ -205,7 +205,7 @@ test('review pin B2: no import of saved hosts/profiles exists to commit early', 
   assert.ok(main.indexOf('const validated = core.validateSettings(next);') <
     main.indexOf('settings = validated;'));
   assert.deepEqual(core.validateSettings({ intervalMs: 'junk' }),
-    { intervalMs: 2000, reducedMotion: false, showLoopback: false });
+    { intervalMs: 2000, reducedMotion: false, showLoopback: false, qualitySampling: false });
 });
 
 test('review pin B3: export success is gated on the completed write', () => {

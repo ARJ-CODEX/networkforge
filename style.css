@@ -198,3 +198,11 @@ main{flex:1;min-height:0;width:100%;overflow-y:auto;padding-bottom:32px;scrollba
 body:has(.drawer:not([hidden])){--arj-strip:0px}
 body:has(.drawer:not([hidden]))
 @media(min-width:901px){body:has(.drawer:not([hidden])) #toast,body:has(.drawer:not([hidden])) .toast{bottom:22px}}
+
+/* Usage & LAN (1.0.6): bars and alert rows never overflow narrow windows. */
+.cap-bar{display:inline-block;width:130px;max-width:36vw;vertical-align:middle;margin-top:0}
+.usage-alert{border:1px solid var(--red);border-radius:10px;padding:10px 12px;margin:8px 0;overflow-wrap:anywhere}
+#capGb{width:110px}
+#view-usage select,#view-usage input{max-width:100%;min-width:0}
+#view-usage label{min-width:0;overflow-wrap:anywhere}
+#capIface{flex:1 1 160px}

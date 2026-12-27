@@ -7,10 +7,56 @@ const fsp = require('fs/promises');
 const path = require('path');
 const core = require('./core');
 const engine = require('./engine');
+const { loadUsageStore, saveUsageStore } = require('./usage-store');
 const crypto = require('crypto');
 
 let win = null;
 let settings = core.validateSettings(null);
+let usageStore = core.emptyUsageStore();
+let usageRecovered = false;
+let usageSaveBlocked = false;
+let lastUsageSaveAt = 0;
+let usageDirty = false;
+let usageLoaded = false;
+function usagePath() { return path.join(app.getPath('userData'), 'usage.json'); }
+let persistChain = Promise.resolve();
+function persistUsage(force = false) {
+  if (usageSaveBlocked) return Promise.resolve(false);
+  /* Never flush before the live store is loaded, and never write when
+     nothing changed: force only bypasses the throttle. A second
+     instance (single-instance lock refused) quits with an unloaded
+     empty store; flushing it would erase history and saved WoL. */
+  if (!usageLoaded) return Promise.resolve(false);
+  if (!usageDirty) return Promise.resolve(true);
+  if (!force && Date.now() - lastUsageSaveAt < 10000) return Promise.resolve(true);
+  const runSave = async () => {
+    const snapshotStore = usageStore; usageDirty = false;
+    try { await saveUsageStore(usagePath(), snapshotStore, { allowEmpty: true });
+      lastUsageSaveAt = Date.now(); return true;
+    } catch { usageDirty = true; return false; }
+  };
+  const result = persistChain.then(runSave, runSave);
+  persistChain = result.catch(() => {});
+  return result;
+}
+const SAVE_FAIL = 'Kept for this session only: the usage file could not be written (storage may be full or read-only).';
+function usageView(at = Date.now(), ifaceNames = []) {
+  return { summary: core.usageSummary(usageStore, at, ifaceNames),
+    wolDevices: usageStore.wolDevices,
+    quality: { samples: core.qualityChartSamples(usageStore.quality, 240),
+      summary: core.qualitySummary(usageStore.quality) },
+    recovered: usageRecovered };
+}
+async function enrichedSnapshot() {
+  const snap = await engine.snapshot();
+  const result = core.accumulateUsage(usageStore, snap.interfaces, snap.at);
+  usageStore = result.store;
+  if (result.changed) usageDirty = true;
+  await persistUsage(result.alerts.length > 0);
+  snap.usage = usageView(snap.at, snap.interfaces.filter(i => i.physical).map(i => i.name));
+  snap.usageAlerts = result.alerts;
+  return snap;
+}
 
 function settingsPath() { return path.join(app.getPath('userData'), 'settings.json'); }
 async function loadSettings() {
@@ -60,7 +106,10 @@ const backLaw = installBackLaw({
   runningDetail: 'A network tool (ping, DNS, or traceroute) is still running.',
   getRunning: () => engine.activeJobCount() > 0,
   cleanup: async () => {
-    await engine.killAllChildrenAndWait();
+    // Bounded flush: a hung filesystem must not hang exit forever.
+    await core.withTimeout(persistUsage(true), 3000, false);
+    await core.withTimeout(engine.killAllChildrenAndWait(), 3000, false);
+    engine.killAllChildren();
   },
 });
 function createWindow() {
@@ -96,12 +145,45 @@ else {
   });
   app.whenReady().then(async () => {
     await loadSettings();
+    const loadedUsage = await loadUsageStore(usagePath());
+    usageStore = loadedUsage.store; usageRecovered = loadedUsage.recovered; usageSaveBlocked = !!loadedUsage.blocked; usageLoaded = true;
     // Only this app's own window, on its local index page, may use IPC.
     const handle = (channel, fn) => ipcMain.handle(channel, (event, input) => {
       if (!isOwnSender(event)) throw new Error('Rejected IPC from an unexpected sender.');
       return fn(input);
     });
-    handle('nf:snapshot', () => engine.snapshot());
+    handle('nf:snapshot', () => enrichedSnapshot());
+    handle('nf:usage-cap', async input => {
+      const r = core.setDataCap(usageStore, input && input.iface, input && input.monthlyBytes);
+      if (!r.ok) return r;
+      usageStore = r.store; usageDirty = true;
+      if (!await persistUsage(true)) return { ok: false, error: SAVE_FAIL, usage: usageView() };
+      return { ok: true, usage: usageView() };
+    });
+    handle('nf:wol', input => engine.wakeOnLan(input));
+    handle('nf:wol-save', async input => {
+      const r = core.upsertWolDevice(usageStore, input && input.name, input && input.mac);
+      if (!r.ok) return r;
+      usageStore = r.store; usageDirty = true;
+      if (!await persistUsage(true)) return { ok: false, error: SAVE_FAIL, usage: usageView() };
+      return { ok: true, device: r.device, usage: usageView() };
+    });
+    handle('nf:wol-remove', async input => {
+      const r = core.removeWolDevice(usageStore, input && input.mac);
+      if (!r.ok) return { ok: false, error: 'That saved device was not found.' };
+      usageStore = r.store; usageDirty = true;
+      if (!await persistUsage(true)) return { ok: false, error: SAVE_FAIL, usage: usageView() };
+      return { ok: true, usage: usageView() };
+    });
+    handle('nf:quality-sample', async () => {
+      const snap = await engine.snapshot();
+      const gateway = snap.gateway && snap.gateway.gateway;
+      const r = await engine.qualitySample(gateway);
+      usageStore = core.addQualitySample(usageStore, r.sample);
+      usageDirty = true;
+      const saved = await persistUsage(true);
+      return { ...r, ...(saved ? {} : { ok: false, error: SAVE_FAIL }), usage: usageView() };
+    });
     handle('nf:settings-get', () => settings);
     handle('nf:settings-set', input => saveSettings(input));
     handle('nf:ping', input => engine.pingTool(input));
@@ -120,7 +202,9 @@ else {
       try {
         // The report is generated in the main process from fresh system data,
         // never from renderer-supplied content.
-        const report = engine.buildReport(await engine.snapshot());
+        const snap = await enrichedSnapshot();
+        const report = engine.buildReport(snap, {
+          usage: snap.usage.summary, quality: snap.usage.quality });
         const { canceled, filePath } = await dialog.showSaveDialog(win, {
           title: 'Export NetworkForge report',
           defaultPath: kind === 'json' ? 'networkforge-report.json' : 'networkforge-report.txt',
@@ -135,7 +219,8 @@ else {
         const tmp = path.join(path.dirname(filePath),
           `.networkforge-export.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`);
         try {
-          await fsp.writeFile(tmp, body, { encoding: 'utf8', flag: 'wx' });
+          await fsp.writeFile(tmp, body, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+          await fsp.chmod(tmp, 0o600);
           await fsp.rename(tmp, filePath);
         } catch (e) {
           await fsp.rm(tmp, { force: true }).catch(() => {});
@@ -152,7 +237,16 @@ else {
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   });
 }
-app.on('before-quit', () => engine.killAllChildren());
+let quitFlushed = false;
+app.on('before-quit', e => {
+  /* The lock-refused second instance must quit immediately without
+     touching the live store. */
+  if (!gotLock || quitFlushed) return;
+  e.preventDefault();
+  core.withTimeout(persistUsage(true), 3000, false).finally(() => {
+    quitFlushed = true; engine.killAllChildren(); app.quit();
+  });
+});
 app.on('window-all-closed', () => {
   engine.killAllChildren();
   if (process.platform !== 'darwin') app.quit();

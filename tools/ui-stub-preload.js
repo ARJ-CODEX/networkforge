@@ -58,9 +58,28 @@ function snapshot() {
         { connected: false, ssid: '(hidden network)', signal: 30, security: 'open', frequency: '2412 MHz' },
         { connected: false, ssid: LONG, signal: 100, security: 'WPA3-Enterprise-' + LONG, frequency: '7125 MHz' }],
       note: '' },
+    lan: [
+      { ip: '192.168.1.1', mac: 'aa:bb:cc:dd:ee:ff', iface: 'wlan0', state: 'reachable', macKind: 'factory assigned' },
+      { ip: IPV6, mac: '02:11:22:33:44:55', iface: LONG, state: 'stale', macKind: 'locally administered (often randomised)' },
+      { ip: '192.168.1.99', mac: null, iface: 'wlan0', state: hostile, macKind: 'unknown' }],
+    usage: { recovered: false,
+      summary: { day: '2026-12-27', month: '2026-12',
+        rows: [
+          { iface: 'wlan0', todayRx: 123456789012, todayTx: 9876543210, todayTotal: 133333333222,
+            monthRx: 987654321098, monthTx: 12345678901, monthTotal: 999999999999,
+            capBytes: 1073741824000, capPercent: 93 },
+          { iface: LONG, todayRx: 0, todayTx: 0, todayTotal: 0, monthRx: 0, monthTx: 0,
+            monthTotal: 0, capBytes: 0, capPercent: null }],
+        recentDays: [{ day: '2026-12-27', rx: 1, tx: 2, total: 123456789012 }] },
+      wolDevices: [{ name: hostile, mac: 'aa:bb:cc:dd:ee:ff' }, { name: LONG, mac: '02:11:22:33:44:55' }],
+      quality: { samples: Array.from({length: 30}, (_, i) => ({ at: Date.now() - (29 - i) * 60000, count: 1, failures: i % 7 === 0 ? 1 : 0,
+          gateway: '192.168.1.1', ok: i % 7 !== 0, avgMs: 1 + i, jitterMs: 0.5, lossPercent: i % 7 === 0 ? 100 : 0 })),
+        summary: { count: 1234, failures: 12, avgMs: 12.3, p95Ms: 45.6, avgJitterMs: 1.2,
+          avgLossPercent: 3.4, last: { at: Date.now(), gateway: '192.168.1.1', ok: true, avgMs: 9.9 } } } },
+    usageAlerts: [],
   };
 }
-let settings = { intervalMs: 1000, reducedMotion: false, showLoopback: false };
+let settings = { intervalMs: 1000, reducedMotion: false, showLoopback: false, qualitySampling: false };
 contextBridge.exposeInMainWorld('networkForge', {
   snapshot: async () => snapshot(),
   settingsGet: async () => settings,
@@ -75,5 +94,10 @@ contextBridge.exposeInMainWorld('networkForge', {
       { hop: 30, host: LONG + '.example.com', timesMs: [12345.6], timeout: false }], raw: '' }),
   cancel: async () => ({ ok: true }),
   exportReport: async () => ({ ok: true, filePath: '/tmp/networkforge-report.txt' }),
+  usageCap: async () => ({ ok: true }),
+  wakeOnLan: async () => ({ ok: true, note: 'Wake packet sent.' }),
+  wolSave: async (name, mac) => ({ ok: true, device: { name, mac } }),
+  wolRemove: async () => ({ ok: true }),
+  qualitySample: async () => ({ ok: true, sample: { avgMs: 1.2, jitterMs: 0.3, lossPercent: 0 } }),
   openGithub: async () => {},
 });
